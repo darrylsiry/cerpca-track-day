@@ -118,6 +118,17 @@ const pick = (input: Locator) => input.locator("xpath=ancestor::label[1]").click
 const stat = (page: Page, label: string) => page.locator("main").getByText(label, { exact: true }).filter({ visible: true }).first().locator("..");
 const clock = (min: number) => `${Math.floor(min / 60) % 12 === 0 ? 12 : Math.floor(min / 60) % 12}:${String(min % 60).padStart(2, "0")} ${min < 720 ? "AM" : "PM"}`;
 
+/** Demo mode lets anyone move the app's clock to a moment of the weekend, so no test depends on today's date. */
+async function setClock(page: Page, day: string, minutes: number) {
+  await page.getByRole("button", { name: "Set clock" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Day").selectOption({ label: weekday(day) });
+  await dialog.getByLabel("Time").fill(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`);
+  await dialog.getByRole("button", { name: "Set clock" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("simulated")).toBeVisible();
+}
+
 /** Record the request a Server Action makes, so a test can send copies of it. */
 async function captureAction(page: Page, trigger: () => Promise<unknown>) {
   const [req] = await Promise.all([page.waitForRequest((r) => r.method() === "POST" && Boolean(r.headers()["next-action"])), trigger()]);
@@ -413,6 +424,9 @@ test.describe("schedule changes on the day", () => {
 
     const phone = await asEmail(driver.email, { phone: true });
     await go(phone, "/home");
+    // The Now screen lists today. Put this driver's clock on the first evening, so the check does not
+    // depend on which day of the week the tests run.
+    await setClock(phone, e.start, 20 * 60);
     const mine = myDayRows(phone, day).filter({ hasText: clock(item!.start + 10) }).filter({ hasText: "White" });
     await expect(mine).toContainText(`moved from ${clock(item!.start)}`);
     await go(phone, `/schedule?day=${e.start}`);
@@ -595,7 +609,8 @@ test.describe("an instructor's double bookings are worked out from the schedule"
     // Nor when it is cancelled, or when one of them is not there that day.
     expect(doubleBookings(weekend.map((s) => (s.title === "Green and Blue" ? { ...s, cancelled: true } : s)), [owen, simone])).toEqual([]);
     expect(doubleBookings(weekend, [owen, { ...simone, days: [SAT] }])).toEqual([]);
-    expect(doubleBookings(weekend, [owen, simone], { ...instructor, days: [SAT] })).toEqual([]);
+    // An instructor who is away on Sunday is not double-booked by that session; being away is its own problem.
+    expect(doubleBookings(weekend, [owen, simone], { ...instructor, days: [SAT] }).map((c) => c.kind)).toEqual(["absent", "absent"]);
   });
 
   test("two students in one run group clash in every session, and before there is a schedule at all", () => {
@@ -644,6 +659,30 @@ test.describe("an instructor's double bookings are worked out from the schedule"
     expect(clashText(all[0])).toBe("Owen is on track during this instructor's own session: Sun 4:00 PM, Green and Red.");
     expect(all.filter(isDoubleBooking)).toEqual([]);
     expect(clashesIfPaired(shared, instructor, [], owen)).toEqual([]);
+  });
+
+  test("an instructor who is not at the event on a day the student drives cannot be their instructor that day", () => {
+    const saturdayOnly: PairingPerson = { ...instructor, days: [SAT] };
+    // Owen drives both days. On Sunday nobody would be in the car.
+    const [clash, ...rest] = doubleBookings(weekend, [owen], saturdayOnly);
+    expect(rest).toEqual([]);
+    expect(clash.kind).toBe("absent");
+    expect(clash.days).toEqual([SUN]);
+    expect(clash.sessions.map((s) => s.title)).toEqual(["Green", "Green and Blue"]);
+    expect(clashText(clash)).toBe("Not at the event on Sunday, when Owen is on track: Sun 10:00 AM, Green, and 1 more session.");
+    expect(clashShort(clash)).toBe("not here Sun");
+    expect(clashesIfPaired(weekend, saturdayOnly, [], owen).map((c) => c.kind)).toEqual(["absent"]);
+    // A student who comes on Saturday only is fine with a Saturday-only instructor.
+    expect(doubleBookings(weekend, [{ ...owen, days: [SAT] }], saturdayOnly)).toEqual([]);
+    // Before there is a schedule, the days alone decide.
+    expect(doubleBookings([], [owen], saturdayOnly).map((c) => [c.kind, c.days])).toEqual([["absent", [SUN]]]);
+    // A check-in needs one session, so one day in common is enough; none in common is not.
+    const wendell = student("Wendell", "white", "check_in");
+    expect(doubleBookings(weekend, [wendell], saturdayOnly)).toEqual([]);
+    const sundayOnly = { ...wendell, days: [SUN] };
+    const none = doubleBookings(weekend, [sundayOnly], saturdayOnly);
+    expect(none.map((c) => c.kind)).toEqual(["absent"]);
+    expect(clashText(none[0])).toBe("Not at the event on any day Wendell is: Wendell is here on Sunday only.");
   });
 
   test("pairing reports only the double bookings it would add", () => {
@@ -970,6 +1009,20 @@ test.describe("instructing at one event", () => {
       await theirs.goto("/instructor");
       await expect(theirs.getByRole("heading", { level: 1, name: "My students" })).toBeVisible();
       await expect(theirs.getByRole("main").getByRole("link", { name: new RegExp(`^${student.name}`) })).toBeVisible();
+
+      // Importing the registration export again, where they are a plain White driver, does not undo the
+      // tick made in the app, so the student keeps their instructor.
+      await go(page, "/admin/roster");
+      await page.getByRole("button", { name: "Import" }).click();
+      const panel = sheet(page);
+      const csv = ["First Name,Last Name,Email,Run Group,Status", `${who.first},${who.last},${who.email},White,Confirmed`].join("\r\n");
+      await panel.getByLabel("Export file (.csv or .xls)").setInputFiles({ name: "clubregistration-export.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+      await panel.getByRole("button", { name: "Preview import" }).click();
+      await panel.getByRole("button", { name: "Import 1 person" }).click();
+      await expect(panel.getByText("Import finished")).toBeVisible();
+      await page.keyboard.press("Escape");
+      expect(val(`select is_instructor from registrations where id = '${who.regId}'`), "instructing at this event, after the re-import").toBe("t");
+      expect(val(`select instructor_id from instructor_assignments where event_id = '${e.id}' and student_id = '${student.id}'`), "the student's instructor, after the re-import").toBe(who.id);
     } finally {
       // Stop them instructing (which ends the pairing), and give the student their instructor back.
       await setInstructing(false);
@@ -978,6 +1031,109 @@ test.describe("instructing at one event", () => {
         await page.getByLabel(`Instructor for ${student.name}`).selectOption(was);
         await expect(toast(page, /^Paired, and both have been told/)).toBeVisible();
       }
+      await ctx.close();
+    }
+  });
+});
+
+test.describe("another region's member cannot be pulled onto this roster", () => {
+  test("neither Add person nor an import enrols someone who belongs to another region, or writes to their profile", async ({ browser, problems }) => {
+    // No screen can create a second region, so this test writes one, with one member, straight into the
+    // sandbox's database, and removes both afterwards.
+    const org = `uat-region-${T}`;
+    const them = { id: `uat-elsewhere-${T}`, email: `uat-elsewhere-${T}@example.com` };
+    sql(`insert into organizations (id, slug, name, short_name, settings) select '${org}', '${org}', 'UAT Other Region', 'UATOR', settings from organizations limit 1`);
+    sql(`insert into users (id, email, first_name, last_name) values ('${them.id}', '${them.email}', 'Elsie', 'Where')`);
+    sql(`insert into memberships (id, org_id, user_id) values ('uat-m-${T}', '${org}', '${them.id}')`);
+    const enrolled = () => count(`select count(*) from memberships where user_id = '${them.id}' and org_id <> '${org}'`) + count(`select count(*) from registrations where user_id = '${them.id}'`);
+    const { ctx, page } = await office(browser, problems);
+    try {
+      // By hand: Add person with their address.
+      await go(page, "/admin/roster");
+      await page.getByRole("button", { name: "Add person" }).click();
+      const form = sheet(page);
+      await form.getByLabel("First name").fill("Elsie");
+      await form.getByLabel("Last name").fill("Where");
+      await form.getByLabel("Email").fill(them.email);
+      await form.getByLabel("Run group").selectOption({ label: "White" });
+      await form.getByRole("button", { name: "Add to roster" }).click();
+      await expect(form.getByText(/^Someone with that email address already belongs to another region, so they cannot be added here from the roster\./)).toBeVisible();
+      expect(enrolled(), "memberships or registrations made for them here").toBe(0);
+      await page.keyboard.press("Escape");
+
+      // By file: the preview says they will be left out, and the import leaves them and their profile alone.
+      await page.getByRole("button", { name: "Import" }).click();
+      const panel = sheet(page);
+      const csv = ["First Name,Last Name,Email,Run Group,Status,Phone", `Elsie,Where,${them.email},White,Confirmed,(912) 555-0199`].join("\r\n");
+      await panel.getByLabel("Export file (.csv or .xls)").setInputFiles({ name: "clubregistration-export.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+      await panel.getByRole("button", { name: "Preview import" }).click();
+      await expect(panel.getByText("1 person belongs to another region and will be left out")).toBeVisible();
+      await expect(panel).toContainText("Elsie Where");
+      const go_ = panel.getByRole("button", { name: /^Import \d+ (person|people)$/ });
+      await expect(go_).toBeDisabled();
+      expect(enrolled()).toBe(0);
+      expect(val(`select coalesce(phone, '') from users where id = '${them.id}'`), "their phone number").toBe("");
+    } finally {
+      sql(`delete from registrations where user_id = '${them.id}'`);
+      sql(`delete from memberships where user_id = '${them.id}'`);
+      sql(`delete from users where id = '${them.id}'`);
+      sql(`delete from organizations where id = '${org}'`);
+      await ctx.close();
+    }
+  });
+});
+
+test.describe("an instructor who is away for a day", () => {
+  test("is flagged for a student who drives that day, and is not chosen by Pair the rest for me", async ({ browser, problems }) => {
+    const e = event();
+    const sunday = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long" }).format(new Date(`${e.end}T12:00:00Z`));
+    // An instructor with no students, and a Green driver who comes both days.
+    const [inst] = sql(`select u.id, u.first_name || ' ' || u.last_name from registrations r join users u on u.id = r.user_id
+                         where r.event_id = '${e.id}' and r.is_instructor and r.status <> 'cancelled' and r.attends_day1 and r.attends_day2
+                           and u.email not in (${inList(SAMPLE)})
+                           and not exists (select 1 from instructor_assignments a where a.event_id = r.event_id and a.instructor_id = u.id)
+                         order by u.last_name limit 1`);
+    expect(inst, "an instructor with no students").toBeTruthy();
+    const [instId, instName] = inst;
+    const student = drivers("g.key = 'green' and r.attends_day1 and r.attends_day2", "u.last_name, u.first_name")[0];
+    expect(student, "a Green driver who comes both days").toBeTruthy();
+    const was = val(`select instructor_id from instructor_assignments where event_id = '${e.id}' and student_id = '${student.id}'`);
+    const instructorOf = () => val(`select instructor_id from instructor_assignments where event_id = '${e.id}' and student_id = '${student.id}'`);
+
+    const { ctx, page } = await office(browser, problems);
+    const attend = async (which: "both" | "day1") => {
+      await go(page, `/admin/roster/${instId}`);
+      await page.getByRole("button", { name: "Edit" }).click();
+      await sheet(page).getByLabel("Attending").selectOption(which);
+      await sheet(page).getByRole("button", { name: "Save changes" }).click();
+      await expect(toast(page, /^Saved/)).toBeVisible();
+    };
+    const select = () => page.getByLabel(`Instructor for ${student.name}`);
+    try {
+      await attend("day1");
+      await go(page, "/admin/instructors");
+      // The picker says so before anyone chooses.
+      await expect(select().locator("option", { hasText: instName })).toContainText("not here Sun");
+
+      // Left to the app, the student is not given that instructor.
+      await select().selectOption({ label: "No instructor" });
+      await expect(toast(page, /^Pairing removed/)).toBeVisible();
+      await page.getByRole("button", { name: "Pair the rest for me" }).click();
+      await expect(toast(page, /paired|still need an instructor/)).toBeVisible();
+      expect(instructorOf(), "the instructor chosen automatically").not.toBe(instId);
+
+      // Chosen by hand it is allowed, and flagged: in the confirmation, on the instructor's card and at the top.
+      await go(page, "/admin/instructors");
+      await select().selectOption(instId);
+      const warning = new RegExp(`Not at the event on ${sunday}, when ${student.name} is on track: Sun `);
+      await expect(toast(page, new RegExp(`^Paired, and both have been told\\. Check this: Not at the event on ${sunday}, when ${student.name} is on track`))).toBeVisible();
+      await expect(page.getByRole("main").getByRole("listitem").filter({ has: page.getByRole("link", { name: instName, exact: true }) })).toContainText(warning);
+      await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `${instName}:` })).toContainText(warning);
+    } finally {
+      await attend("both");
+      await go(page, "/admin/instructors");
+      await select().selectOption(was ? was : { label: "No instructor" });
+      await expect(toast(page, /^Paired|^Pairing removed|^Already paired/)).toBeVisible();
       await ctx.close();
     }
   });

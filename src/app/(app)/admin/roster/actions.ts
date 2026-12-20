@@ -54,6 +54,37 @@ export async function setCheckedIn(
   }
 }
 
+const OTHER_REGION =
+  "Someone with that email address already belongs to another region, so they cannot be added here from the roster. Ask whoever runs the app to add them to this region.";
+
+/** Whether a person who is not one of this region's members belongs to some other region. */
+async function belongsElsewhere(orgId: string, userId: string): Promise<boolean> {
+  const db = await getDb();
+  const rows = await db
+    .select({ orgId: s.memberships.orgId })
+    .from(s.memberships)
+    .where(eq(s.memberships.userId, userId));
+  return rows.some((m) => m.orgId !== orgId) && !rows.some((m) => m.orgId === orgId);
+}
+
+/** The people in an import file who belong to another region and not to this one, by the name the file gives them. */
+async function otherRegionNames(orgId: string, preview: ImportPreview): Promise<string[]> {
+  const emails = [...new Set(preview.rows.filter((r) => r.email && r.status !== "cancelled").map((r) => r.email))];
+  if (!emails.length) return [];
+  const db = await getDb();
+  const rows = await db
+    .select({ email: s.users.email, orgId: s.memberships.orgId })
+    .from(s.users)
+    .innerJoin(s.memberships, eq(s.memberships.userId, s.users.id))
+    .where(inArray(s.users.email, emails));
+  const here = new Set(rows.filter((r) => r.orgId === orgId).map((r) => r.email));
+  const outside = new Set(rows.filter((r) => !here.has(r.email)).map((r) => r.email));
+  return preview.rows
+    .filter((r) => outside.has(r.email))
+    .map((r) => `${r.firstName} ${r.lastName}`.trim())
+    .sort();
+}
+
 /** Add someone to the event, or update their contact details, car and registration. */
 export async function savePerson(
   _prev: ActionResult | null,
@@ -127,10 +158,15 @@ export async function savePerson(
         });
     } else if (existing) {
       id = existing.id;
-      // Someone this region already knows is updated. Someone who so far belongs only to another region
-      // joins as they are: typing their address must not let this region rewrite their details.
-      if (await isMember(v.org.id, id))
+      if (await isMember(v.org.id, id)) {
+        // Someone this region already knows: their details are updated.
         await db.update(s.users).set(person).where(eq(s.users.id, id));
+      } else if (await belongsElsewhere(v.org.id, id)) {
+        // Adding them would put another region's member, with their address and emergency contact,
+        // on this region's roster just because someone here knew their email address.
+        return fail(OTHER_REGION);
+      }
+      // Otherwise the address is on file but belongs to no region: they join as they are.
     } else {
       const [created] = await db.insert(s.users).values(person).returning();
       id = created.id;
@@ -381,6 +417,8 @@ export type ImportState =
       differences: GroupDifference[];
       /** People on the roster now whom the file marks as cancelled. */
       cancellations: string[];
+      /** People in the file who belong to another region and will be left out. */
+      elsewhere: string[];
       error?: string;
     }
   | {
@@ -392,6 +430,8 @@ export type ImportState =
       kept: number;
       /** Registrations the file marked as cancelled, now cancelled here too. */
       cancelled: number;
+      /** People left out because they belong to another region. */
+      elsewhere: number;
     };
 
 /**
@@ -528,6 +568,7 @@ export async function importRoster(
         preview,
         differences,
         cancellations: going.map((g) => `${g.first} ${g.last}`).sort(),
+        elsewhere: await otherRegionNames(v.org.id, preview),
       };
     }
 
@@ -538,6 +579,9 @@ export async function importRoster(
     // People the export says have cancelled. Their pairings are ended, and the people affected told,
     // once the import itself is safely saved.
     const left: string[] = [];
+    // People the file newly marks as instructing, and people skipped because they belong to another region.
+    const nowInstructing: string[] = [];
+    let elsewhere = 0;
     // One transaction: either the whole file is applied or none of it is, so a failure part-way
     // never leaves half a roster behind.
     await db.transaction(async (tx) => {
@@ -594,14 +638,24 @@ export async function importRoster(
         let userId: string;
         if (existing) {
           userId = existing.id;
-          // Fill gaps only: what the member has since edited in the app wins over the export.
-          const patch = Object.fromEntries(
-            Object.entries(contact).filter(
-              ([k, val]) => val && !existing[k as keyof typeof contact],
-            ),
-          );
-          if (Object.keys(patch).length)
-            await tx.update(s.users).set(patch).where(eq(s.users.id, userId));
+          const theirs = await tx
+            .select({ orgId: s.memberships.orgId })
+            .from(s.memberships)
+            .where(eq(s.memberships.userId, userId));
+          if (theirs.some((m) => m.orgId === v.org.id)) {
+            // Already one of this region's: fill gaps only. What the member has since edited in the app wins over the export.
+            const patch = Object.fromEntries(
+              Object.entries(contact).filter(
+                ([k, val]) => val && !existing[k as keyof typeof contact],
+              ),
+            );
+            if (Object.keys(patch).length)
+              await tx.update(s.users).set(patch).where(eq(s.users.id, userId));
+          } else if (theirs.length) {
+            // Another region's member. A file must not enrol them here or write to their profile.
+            elsewhere += 1;
+            continue;
+          }
         } else {
           const [u] = await tx
             .insert(s.users)
@@ -677,7 +731,12 @@ export async function importRoster(
           runGroupId: group.groupId,
           vehicleId: vehicle?.id ?? null,
           carNumber: row.carNumber ?? vehicle?.carNumber ?? null,
-          isInstructor: row.isInstructor || Boolean(member?.isInstructor),
+          // "Instructing at this event" ticked in the app stays ticked: like run groups, changes made
+          // in the app win over the file. The file can turn it on, never off.
+          isInstructor:
+            Boolean(reg?.isInstructor) ||
+            row.isInstructor ||
+            Boolean(member?.isInstructor),
           status: row.status,
           tshirtSize: row.tshirtSize,
           source: "import",
@@ -688,6 +747,8 @@ export async function importRoster(
             .update(s.registrations)
             .set(values)
             .where(eq(s.registrations.id, reg.id));
+          // Someone the file newly marks as instructing cannot stay paired as a student.
+          if (!reg.isInstructor && values.isInstructor) nowInstructing.push(userId);
           updated += 1;
         } else {
           await tx
@@ -707,6 +768,11 @@ export async function importRoster(
         asInstructor: true,
         asStudent: true,
       });
+    for (const userId of nowInstructing)
+      await endPairings(v.event.id, userId, {
+        asInstructor: false,
+        asStudent: true,
+      });
     refresh();
     return {
       step: "done",
@@ -715,6 +781,7 @@ export async function importRoster(
       skipped,
       kept,
       cancelled: left.length,
+      elsewhere,
     };
   } catch (err) {
     console.error(err);

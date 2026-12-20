@@ -289,6 +289,9 @@ test.describe("instructor pairing", () => {
 
     // Marian changes her mind: Holly goes to Dale instead. The cards and both Now screens follow.
     await pair(marian, "Holly Pruitt", "Dale Whitfield");
+    // Rafael is told she is no longer his, so he is not left waiting for her at the grid.
+    const moved = await alertRow(rafael, "Holly Pruitt is off your student list");
+    await expect(moved).toContainText("The administrators paired them with another instructor.");
     await expect(rafaelCard.getByText("Free", { exact: true })).toBeVisible();
     await expect(rafaelCard).not.toContainText("Holly Pruitt");
     await expect(instructorCard(marian, "Dale Whitfield")).toContainText("Holly Pruitt");
@@ -316,10 +319,16 @@ test.describe("instructor pairing", () => {
 
     // "No instructor" ends the pairing: she is back among the unpaired, and her Now screen says so.
     await pair(marian, "Holly Pruitt", null);
-    await confirmed(marian, "Pairing removed");
+    await confirmed(marian, "Pairing removed, and both have been told");
     await expect(stat(marian, "Not paired yet")).toHaveText(String(unpaired));
     await expect(calvinCard).not.toContainText("Holly Pruitt");
     await expect(calvinCard).not.toContainText("in the same run group");
+    // Both are told. Holly must not drive without an instructor, so hers is urgent and says so.
+    const calvin = await person(emailOf("Calvin Oduya"));
+    await expect(await alertRow(calvin, "Holly Pruitt is off your student list")).toContainText("The administrators ended the pairing.");
+    const ended = await alertRow(holly, "Calvin Oduya is no longer your instructor");
+    await expect(ended).toContainText("Do not go on track without one.");
+    expect(val(`select urgent from notifications where user_id = '${idOf(HOLLY)}' and title = 'Calvin Oduya is no longer your instructor' order by created_at desc limit 1`), "Holly's alert is urgent").toBe("t");
     await holly.goto("/home");
     await expect(instructorPanel(holly)).toContainText("Not paired yet. The Chief Driving Instructor assigns instructors before the drivers meeting, and you will get an alert when yours is set.");
   });
@@ -916,7 +925,9 @@ test.describe("promotions", () => {
 
     // Marian ends the pairing with "No instructor": Simone leaves the list and Rosalind's card.
     await picker(marian, "Simone Baptiste").selectOption({ label: "No instructor" });
-    await confirmed(marian, "Pairing removed");
+    await confirmed(marian, "Pairing removed, and both have been told");
+    // She drives solo now, so her alert is not an urgent one.
+    expect(val(`select urgent from notifications where user_id = '${idOf(emailOf("Simone Baptiste"))}' and title = 'Rosalind Achterberg is no longer your instructor' order by created_at desc limit 1`), "Simone's alert is not urgent").toBe("f");
     await expect(row).toHaveCount(0);
     await expect(instructorCard(marian, "Rosalind Achterberg")).not.toContainText("Simone Baptiste");
     await expect(stat(marian, "Need an instructor")).toHaveText(String(need - 1));

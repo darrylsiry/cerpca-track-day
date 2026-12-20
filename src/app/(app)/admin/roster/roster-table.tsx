@@ -377,11 +377,15 @@ function ImportSheet() {
   // without asking for the file twice.
   const [content, setContent] = useState("");
   const [fileName, setFileName] = useState("");
+  // People the import will add or update: not the cancelled, and not those who belong to another region.
   const ready =
     state.step === "preview"
-      ? state.preview.rows.filter(
-          (r) => r.email && r.groupId && r.status !== "cancelled",
-        ).length
+      ? Math.max(
+          0,
+          state.preview.rows.filter(
+            (r) => r.email && r.groupId && r.status !== "cancelled",
+          ).length - state.elsewhere.length,
+        )
       : 0;
   return (
     <Sheet
@@ -404,6 +408,9 @@ function ImportSheet() {
             : ""}
           {state.cancelled
             ? ` ${plural(state.cancelled, "registration was", "registrations were")} cancelled, as the file says; any pairings they had are ended.`
+            : ""}
+          {state.elsewhere
+            ? ` ${plural(state.elsewhere, "person was", "people were")} left out because they belong to another region.`
             : ""}{" "}
           Close this panel to see the roster.
         </Notice>
@@ -535,6 +542,21 @@ function ImportSheet() {
                     <input type="checkbox" name="fileGroups" className="check" />
                     Use the file&apos;s run group for them instead
                   </label>
+                </Notice>
+              ) : null}
+              {state.elsewhere.length ? (
+                <Notice
+                  tone="warn"
+                  title={`${plural(state.elsewhere.length, "person belongs", "people belong")} to another region and will be left out`}
+                >
+                  <strong>
+                    {state.elsewhere.slice(0, 8).join(", ")}
+                    {state.elsewhere.length > 8
+                      ? ` and ${state.elsewhere.length - 8} more`
+                      : ""}
+                  </strong>
+                  . A file cannot add another region&apos;s member here. Ask
+                  whoever runs the app to add them to this region.
                 </Notice>
               ) : null}
               {state.cancellations.length ? (

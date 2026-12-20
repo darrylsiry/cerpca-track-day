@@ -224,11 +224,14 @@ export async function deleteSessionLog(logId: string): Promise<ActionResult> {
   try {
     const v = await requireEvent("instructor");
     const db = await getDb();
-    const [log] = await db
-      .select()
+    // Only an entry from one of this region's events: an id from elsewhere finds nothing.
+    const [found] = await db
+      .select({ log: s.sessionLogs })
       .from(s.sessionLogs)
-      .where(eq(s.sessionLogs.id, logId))
+      .innerJoin(s.events, eq(s.events.id, s.sessionLogs.eventId))
+      .where(and(eq(s.sessionLogs.id, logId), eq(s.events.orgId, v.org.id)))
       .limit(1);
+    const log = found?.log;
     if (!log) return fail("That entry is already gone.");
     if (log.instructorId !== v.user.id && !v.isAdmin)
       return fail("You can only remove entries you wrote.");

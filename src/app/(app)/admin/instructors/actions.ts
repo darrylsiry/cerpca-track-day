@@ -75,6 +75,63 @@ async function tellPair(
   ]);
 }
 
+/**
+ * Tell the people a pairing ended for, when an administrator ends it by hand.
+ * `moved`: the student has just been paired with someone else and has been told
+ * that, so only the instructor they left needs to hear. Otherwise the student is
+ * told as well, urgently when they must not go on track without an instructor.
+ * Returns a few words for the administrator's confirmation.
+ */
+async function tellUnpaired(
+  v: Awaited<ReturnType<typeof requireEvent>>,
+  studentId: string,
+  instructorId: string,
+  moved: boolean,
+): Promise<string> {
+  const db = await getDb();
+  const people = await usersByIds([studentId, instructorId]);
+  const student = people.get(studentId);
+  const instructor = people.get(instructorId);
+  await notifyUsers({
+    userIds: [instructorId],
+    title: `${student ? fullName(student) : "A driver"} is off your student list`,
+    body: moved
+      ? "The administrators paired them with another instructor."
+      : "The administrators ended the pairing.",
+    href: "/instructor",
+    kind: "assignment",
+    eventId: v.event.id,
+    channels: ["inapp", "push"],
+  });
+  if (moved) return "";
+  const [reg] = await db
+    .select()
+    .from(s.registrations)
+    .where(
+      and(
+        eq(s.registrations.eventId, v.event.id),
+        eq(s.registrations.userId, studentId),
+      ),
+    )
+    .limit(1);
+  const policy = v.groups.find((g) => g.id === reg?.runGroupId)?.instructorPolicy;
+  const need = reg ? instructorNeed(policy, reg) : null;
+  const must = need === "required" || need === "instructed";
+  await notifyUsers({
+    userIds: [studentId],
+    title: `${instructor ? fullName(instructor) : "Your instructor"} is no longer your instructor`,
+    body: must
+      ? "The administrators ended the pairing. They will pair you with another instructor, and you will get an alert when they do. Do not go on track without one."
+      : "The administrators ended the pairing. You drive solo, so nothing else changes.",
+    href: "/home",
+    kind: "assignment",
+    eventId: v.event.id,
+    urgent: must,
+    channels: ["inapp", "push"],
+  });
+  return ", and both have been told";
+}
+
 /** Pair a student with an instructor for this event; an empty instructor removes the pairing. */
 export async function assignInstructor(
   studentId: string,
@@ -94,10 +151,14 @@ export async function assignInstructor(
       )
       .limit(1);
     if (!instructorId) {
-      if (current)
+      if (current) {
         await db
           .delete(s.instructorAssignments)
           .where(eq(s.instructorAssignments.id, current.id));
+        const told = await tellUnpaired(v, studentId, current.instructorId, false);
+        refresh();
+        return ok(`Pairing removed${told}`);
+      }
       refresh();
       return ok("Pairing removed");
     }
@@ -133,6 +194,8 @@ export async function assignInstructor(
         .insert(s.instructorAssignments)
         .values({ eventId: v.event.id, instructorId, studentId });
     await tellPair(v.event.id, instructorId, studentId);
+    // The instructor the student was with before is told too, so nobody waits at the grid for them.
+    if (current) await tellUnpaired(v, studentId, current.instructorId, true);
     refresh();
     // Pairing by hand is allowed to double-book (the administrator may know better), but never silently.
     const board = await pairingBoard(v.event, v.org.id, v.groups);
