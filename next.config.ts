@@ -9,7 +9,9 @@ const nextConfig: NextConfig = {
   experimental: {
     serverActions: {
       // Signatures, incident sketches and paper tech-form photos are posted through Server Actions.
-      bodySizeLimit: "8mb",
+      // Vercel refuses any request body over 4.5 MB before the app sees it, so this matches that
+      // limit rather than promising more; the forms keep what they send under it (src/lib/uploads.ts).
+      bodySizeLimit: "4.5mb",
     },
   },
   turbopack: {

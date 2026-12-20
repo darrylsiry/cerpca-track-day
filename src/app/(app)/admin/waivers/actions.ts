@@ -8,7 +8,7 @@ import type { ActionResult } from "@/lib/types";
 import { requireAdmin, requireEvent } from "@/server/auth";
 import { notifyUsers } from "@/server/notify";
 import { asFailure, bool, fail, ok, str } from "@/server/util";
-import { waiverMatrix } from "@/server/waivers";
+import { keepWording, waiverMatrix } from "@/server/waivers";
 
 const Template = z.object({
   title: z
@@ -37,7 +37,9 @@ export async function saveTemplate(
     const parsed = Template.safeParse({
       title: str(formData, "title"),
       summary: str(formData, "summary"),
-      body: String(formData.get("body") ?? ""),
+      // A form posts line breaks as CR+LF. Stored with plain line breaks, saving a document without
+      // touching its wording leaves the wording, and so its fingerprint, exactly as it was.
+      body: String(formData.get("body") ?? "").replace(/\r\n?/g, "\n"),
     });
     if (!parsed.success)
       return fail(
@@ -66,13 +68,14 @@ export async function saveTemplate(
         .limit(1);
       if (!existing) return fail("That document no longer exists.");
       const resign = bool(formData, "resign");
+      const version = resign ? existing.version + 1 : existing.version;
+      // The wording being replaced is what earlier signatures agreed to: keep it before it is overwritten.
+      await keepWording(existing);
       await db
         .update(s.waiverTemplates)
-        .set({
-          ...fields,
-          version: resign ? existing.version + 1 : existing.version,
-        })
+        .set({ ...fields, version })
         .where(eq(s.waiverTemplates.id, id));
+      await keepWording({ id, version, title: fields.title, body: fields.body });
       refresh();
       return ok(
         resign
@@ -84,9 +87,11 @@ export async function saveTemplate(
       .select({ top: max(s.waiverTemplates.sortOrder) })
       .from(s.waiverTemplates)
       .where(eq(s.waiverTemplates.orgId, v.org.id));
-    await db
+    const [created] = await db
       .insert(s.waiverTemplates)
-      .values({ ...fields, orgId: v.org.id, sortOrder: (top ?? -1) + 1 });
+      .values({ ...fields, orgId: v.org.id, sortOrder: (top ?? -1) + 1 })
+      .returning();
+    await keepWording(created);
   } catch (err) {
     return asFailure(err);
   }

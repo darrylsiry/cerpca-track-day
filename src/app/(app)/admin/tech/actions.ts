@@ -16,8 +16,10 @@ import { getRoster } from "@/server/queries";
 import {
   getInspection,
   inspectionWindow,
+  issueSticker,
   listInspections,
-  nextStickerNumber,
+  newShopToken,
+  publicOrigin,
 } from "@/server/tech";
 import { asFailure, bool, fail, ok, str } from "@/server/util";
 
@@ -33,6 +35,47 @@ async function adminInspection(id: string) {
     .limit(1);
   if (!row) throw new Error("That tech form could not be found.");
   return { v, db, insp: row.insp, event: row.event };
+}
+
+/* ───────────── The shop's link ───────────── */
+
+/**
+ * Make a new link for the shop and hand it to the administrator, for when the
+ * shop's email did not arrive. The driver is never given this link. It replaces
+ * the one that was emailed, and the form is marked so the reviewer knows the
+ * link travelled by hand.
+ */
+export async function newShopLink(
+  id: string,
+): Promise<ActionResult<{ link: string }>> {
+  try {
+    const { db, insp } = await adminInspection(id);
+    if (insp.status !== "with_shop")
+      return {
+        ok: false,
+        error: "This form is not waiting on a shop, so there is no link to make.",
+      };
+    const { token, hash, expires } = newShopToken();
+    await db
+      .update(s.techInspections)
+      .set({
+        mechanicTokenHash: hash,
+        mechanicTokenExpires: expires,
+        mechanicInvitedAt: new Date(),
+        shopLinkWithDriver: true,
+        updatedAt: new Date(),
+      })
+      .where(eq(s.techInspections.id, insp.id));
+    refresh();
+    return {
+      ok: true,
+      message: "New link made. The earlier one no longer works",
+      data: { link: `${await publicOrigin()}/tech/${token}` },
+    };
+  } catch (err) {
+    const r = asFailure(err);
+    return r.ok ? { ok: false, error: "Something went wrong. Try again." } : r;
+  }
 }
 
 /* ───────────── Review ───────────── */
@@ -353,11 +396,13 @@ export async function saveGridTech(
         `Not checked yet: ${open.map((g) => g.label.toLowerCase()).join(", ")}.`,
       );
 
-    const number = await nextStickerNumber(v.event);
-    await db
-      .update(s.techInspections)
-      .set({ ...base, stickerIssuedAt: now, stickerNumber: number })
-      .where(eq(s.techInspections.id, insp.id));
+    // One statement decides who gets a number, so two people at the grid can never
+    // give two cars the same sticker, or one car two.
+    const number = await issueSticker(v.event, insp.id, base, now);
+    if (!number) {
+      refresh();
+      return fail("This car was given a sticker a moment ago by someone else.");
+    }
     // A car at grid tech is a driver at the track: check them in if nobody has yet.
     await db
       .update(s.registrations)
@@ -398,6 +443,10 @@ export async function revokeSticker(userId: string): Promise<ActionResult> {
       .set({
         stickerIssuedAt: null,
         stickerNumber: null,
+        // The number stays on record, so it is never issued to another car.
+        revokedStickers: insp.stickerNumber
+          ? [...insp.revokedStickers, insp.stickerNumber]
+          : insp.revokedStickers,
         updatedAt: new Date(),
       })
       .where(eq(s.techInspections.id, insp.id));

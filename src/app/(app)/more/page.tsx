@@ -1,7 +1,6 @@
-import { LogOut } from "lucide-react";
 import type { Metadata } from "next";
-import { signOut } from "@/app/login/actions";
 import { MoreMenu } from "@/components/shell/nav";
+import { SignOutButton } from "@/components/sign-out-button";
 import { Avatar, CarNumber, GroupChip } from "@/components/ui";
 import { fullName } from "@/lib/cn";
 import { getViewer } from "@/server/auth";
@@ -37,11 +36,7 @@ export default screen(async function MorePage() {
         </div>
       </div>
       <MoreMenu {...props} />
-      <form action={signOut} className="mt-8">
-        <button className="flex h-12 w-full items-center justify-center gap-2 rounded-[12px] border border-line-strong bg-surface text-[15px] font-semibold hover:bg-sunk">
-          <LogOut className="size-4" /> Sign out
-        </button>
-      </form>
+      <SignOutButton className="mt-8" />
     </div>
   );
 });

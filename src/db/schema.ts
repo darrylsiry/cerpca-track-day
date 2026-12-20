@@ -340,6 +340,27 @@ export const waiverTemplates = pgTable("waiver_templates", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Every wording a document has had. Editing a document changes `waiver_templates.body`
+ * in place, so this is where the text someone actually signed is kept: a
+ * signature's `bodyHash` points at the row with the same hash.
+ */
+export const waiverWordings = pgTable(
+  "waiver_template_versions",
+  {
+    id: id(),
+    templateId: text("template_id").notNull().references(() => waiverTemplates.id),
+    /** The document's version number when this wording was first used. Wording can change without a new version. */
+    version: integer("version").notNull(),
+    /** SHA-256 of `body`. */
+    bodyHash: text("body_hash").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("waiver_wording_once").on(t.templateId, t.bodyHash)],
+);
+
 export const waiverSignatures = pgTable(
   "waiver_signatures",
   {
@@ -350,7 +371,7 @@ export const waiverSignatures = pgTable(
     userId: text("user_id").notNull().references(() => users.id),
     signedName: text("signed_name").notNull(),
     signatureData: text("signature_data"),
-    /** SHA-256 of the exact text that was on screen when signed. */
+    /** SHA-256 of the exact text that was on screen when signed; that text is in `waiver_template_versions`. */
     bodyHash: text("body_hash"),
     ip: text("ip"),
     userAgent: text("user_agent"),
@@ -412,6 +433,11 @@ export const techInspections = pgTable(
     mechanicTokenHash: text("mechanic_token_hash"),
     mechanicTokenExpires: ts("mechanic_token_expires"),
     mechanicInvitedAt: ts("mechanic_invited_at"),
+    /**
+     * The driver was shown the shop's link (only when no email service is connected, as in a demo), or an
+     * administrator made one to pass on. Either way the technician's part cannot be taken as the shop's own.
+     */
+    shopLinkWithDriver: boolean("shop_link_with_driver").notNull().default(false),
     mechanicSignedAt: ts("mechanic_signed_at"),
     mechanicSignature: text("mechanic_signature"),
     mechanicIp: text("mechanic_ip"),
@@ -431,10 +457,16 @@ export const techInspections = pgTable(
     gridTechAt: ts("grid_tech_at"),
     stickerIssuedAt: ts("sticker_issued_at"),
     stickerNumber: text("sticker_number"),
+    /** Numbers this car had and lost. Kept so a number that has been on a windshield is never issued again. */
+    revokedStickers: jsonb("revoked_stickers").$type<string[]>().notNull().default([]),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("tech_event_user").on(t.eventId, t.userId)],
+  (t) => [
+    uniqueIndex("tech_event_user").on(t.eventId, t.userId),
+    // Two cars at one event can never hold the same sticker number (cars without one are all null, which is allowed).
+    uniqueIndex("tech_event_sticker").on(t.eventId, t.stickerNumber),
+  ],
 );
 
 /* ───────────── Driver development ───────────── */
@@ -557,6 +589,22 @@ export const rateLimits = pgTable(
     count: integer("count").notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.key, t.windowStart] })],
+);
+
+/** Sensitive changes an administrator makes to someone's account, kept so they can be looked into later. */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: id(),
+    orgId: text("org_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    subjectUserId: text("subject_user_id"),
+    /** "email_changed" */
+    action: text("action").notNull(),
+    detail: jsonb("detail").$type<Record<string, string | null>>().notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [index("audit_subject").on(t.subjectUserId, t.createdAt)],
 );
 
 export const sessions = pgTable("sessions", {

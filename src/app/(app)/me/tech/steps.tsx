@@ -10,6 +10,7 @@ import { buttonClass, Field, Notice } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { DRIVER_CERTIFICATION } from "@/lib/tech-form";
 import type { ActionResult } from "@/lib/types";
+import { MAX_UPLOAD_LABEL, tooBig } from "@/lib/uploads";
 import { cancelShopRequest, inviteShop, saveCarDetails, signAndSubmit, uploadPaperForm, type InviteState } from "./actions";
 
 /* ───────────── Step 1: car and driver ───────────── */
@@ -185,17 +186,29 @@ function InviteFields({ shops, current, pending }: Pick<ShopStepProps, "shops" |
 }
 
 function UploadFields({ current, today }: Pick<ShopStepProps, "current" | "today">) {
+  // Checked here, before anything is sent: a file over the host's limit is refused before the app
+  // can answer, and the person would see a bare error page instead of what to do about it.
+  const [problem, setProblem] = useState<string | null>(null);
   return (
     <div className="space-y-3">
-      <Field label="Photo or PDF of the completed form" hint="The whole page, flat and in focus, with the shop stamp and signature visible. 6 MB at most.">
+      <Field label="Photo or PDF of the completed form" hint={`The whole page, flat and in focus, with the shop stamp and signature visible. ${MAX_UPLOAD_LABEL} at most.`}>
         <input
           name="file"
           type="file"
           required
           accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf"
           className="ctl file:mr-3 file:rounded-md file:border-0 file:bg-ink file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-white"
+          aria-invalid={problem ? true : undefined}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            const message = file ? tooBig(file.size) : null;
+            setProblem(message);
+            // Stops the form being submitted, by keyboard or button, while the file is too big.
+            e.target.setCustomValidity(message ?? "");
+          }}
         />
       </Field>
+      {problem ? <Notice tone="bad">{problem}</Notice> : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Shop that stamped it">
           <input name="shopName" required className="ctl" defaultValue={current.shopName ?? ""} autoComplete="organization" />
@@ -279,10 +292,14 @@ export function ShopStep({ status, method, shops, current, today, paperFormHref,
             </Notice>
           ) : freshLink ? (
             <Notice tone="warn" title="The email was not sent">
-              Email is not set up in this environment, so nothing went to {invite.sentTo}. Copy this link and text or email it to your shop yourself.
+              Email is not set up in this demonstration, so nothing went to {invite.sentTo}. Copy this link and text or email it to your shop yourself. The tech team is told the link was shown to you.
               <CopyLink link={freshLink} />
             </Notice>
-          ) : null
+          ) : (
+            <Notice tone="bad" title={`The email to ${invite.shopName} could not be sent`}>
+              Nothing reached {invite.sentTo}. Check the address and send a new link. If it fails again, ask the tech team: they can give your shop a link directly.
+            </Notice>
+          )
         ) : null}
         {inviteError ? <Notice tone="bad">{inviteError}</Notice> : null}
 

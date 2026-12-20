@@ -161,6 +161,8 @@ export function techFlags(input: {
   window: { earliestDays: number; latestDays: number };
   method: string;
   shopVerified: boolean | null;
+  /** The shop's link was shown to the driver instead of being emailed to the shop. */
+  shopLinkWithDriver?: boolean;
 }): TechFlag[] {
   const flags: TechFlag[] = [];
   const start = new Date(`${input.eventStart}T12:00:00Z`);
@@ -196,5 +198,7 @@ export function techFlags(input: {
   if (input.method === "paper") flags.push({ level: "warn", text: "Paper form: check the shop stamp and signature on the upload" });
   if (input.method === "online" && input.shopVerified === false)
     flags.push({ level: "warn", text: "Shop is not on the region's verified list" });
+  if (input.method === "online" && input.shopLinkWithDriver)
+    flags.push({ level: "warn", text: "The shop's link was shown to the driver, not emailed to the shop: confirm with the shop that they filled this in" });
   return flags;
 }

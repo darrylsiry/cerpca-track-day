@@ -972,7 +972,8 @@ test.describe("waivers for administrators", () => {
     await expect(docCard(page, DOC.title)).toContainText("Version 1");
     await go(page, `/admin/waivers/person/${hankId}`);
     await expect(copyStatus(copy)).toHaveText("Signed");
-    await expect(detail(copy, "Wording")).toHaveText("Signed different wording from what is in use today");
+    // The wording he signed is kept, and offered beside his signature.
+    await expect(detail(copy, "Wording")).toHaveText("Signed different wording from what is in use today (shown below)");
 
     // Now require everyone to sign again: version 2, and Hank's signature no longer counts.
     await editDocument(

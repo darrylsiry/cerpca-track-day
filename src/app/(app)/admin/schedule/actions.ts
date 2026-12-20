@@ -308,37 +308,42 @@ export async function shiftSchedule(
     if (!minutes || Math.abs(minutes) > 240)
       return fail("Enter how many minutes to move things by (1 to 240).");
     const db = await getDb();
-    const items = await db
-      .select()
-      .from(s.scheduleItems)
-      .where(
-        and(
-          eq(s.scheduleItems.eventId, v.event.id),
-          eq(s.scheduleItems.day, day),
-          gte(s.scheduleItems.startMin, from),
-        ),
-      );
-    if (!items.length)
-      return fail("Nothing is scheduled at or after that time.");
-    if (
-      items.some(
-        (i) => i.startMin + minutes < 0 || i.endMin + minutes > 24 * 60 - 1,
+    // One transaction, with the rows locked while they are read and moved. Two people delaying the
+    // day at the same moment each apply once, one after the other; neither overwrites the other.
+    const outcome = await db.transaction(async (tx) => {
+      const items = await tx
+        .select()
+        .from(s.scheduleItems)
+        .where(
+          and(
+            eq(s.scheduleItems.eventId, v.event.id),
+            eq(s.scheduleItems.day, day),
+            gte(s.scheduleItems.startMin, from),
+          ),
+        )
+        .for("update");
+      if (!items.length) return "Nothing is scheduled at or after that time.";
+      if (
+        items.some(
+          (i) => i.startMin + minutes < 0 || i.endMin + minutes > 24 * 60 - 1,
+        )
       )
-    )
-      return fail(
-        "That would push something past midnight. Use a smaller number.",
-      );
-    for (const i of items) {
-      await db
-        .update(s.scheduleItems)
-        .set({
-          startMin: i.startMin + minutes,
-          endMin: i.endMin + minutes,
-          updatedAt: new Date(),
-          ...movedFromFor(v, i, i.day, i.startMin + minutes),
-        })
-        .where(eq(s.scheduleItems.id, i.id));
-    }
+        return "That would push something past midnight. Use a smaller number.";
+      for (const i of items) {
+        await tx
+          .update(s.scheduleItems)
+          .set({
+            startMin: i.startMin + minutes,
+            endMin: i.endMin + minutes,
+            updatedAt: new Date(),
+            ...movedFromFor(v, i, i.day, i.startMin + minutes),
+          })
+          .where(eq(s.scheduleItems.id, i.id));
+      }
+      return items.length;
+    });
+    if (typeof outcome === "string") return fail(outcome);
+    const items = { length: outcome };
     await bumpSchedule(v.event.id);
     if (bool(fd, "notify")) {
       const reason = str(fd, "reason");
@@ -389,10 +394,6 @@ export async function copySchedule(
       .from(s.scheduleItems)
       .where(eq(s.scheduleItems.eventId, source.id));
     if (!items.length) return fail(`${source.name} has no schedule to copy.`);
-    if (existing.length)
-      await db
-        .delete(s.scheduleItems)
-        .where(eq(s.scheduleItems.eventId, v.event.id));
     const days = eventDays(v.event);
     const rows = items
       .map((i) => ({ i, offset: daysBetween(source.startDate, i.day) }))
@@ -410,7 +411,14 @@ export async function copySchedule(
         groupParts: i.groupParts,
         note: i.note,
       }));
-    if (rows.length) await db.insert(s.scheduleItems).values(rows);
+    // Together or not at all: if the copy cannot be written, the schedule it was replacing is still there.
+    await db.transaction(async (tx) => {
+      if (existing.length)
+        await tx
+          .delete(s.scheduleItems)
+          .where(eq(s.scheduleItems.eventId, v.event.id));
+      if (rows.length) await tx.insert(s.scheduleItems).values(rows);
+    });
     await bumpSchedule(v.event.id);
     refresh();
     return ok(`Copied ${rows.length} items from ${source.name}`);

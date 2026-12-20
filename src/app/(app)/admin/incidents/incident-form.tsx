@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { SignatureImage, SignaturePad } from "@/components/signature-pad";
+import { MAX_SIGNATURE_CHARS, MAX_SKETCH_CHARS } from "@/lib/uploads";
 import { SketchPad } from "@/components/sketch-pad";
 import { toast } from "@/components/toast";
 import { buttonClass, Card, Field, Notice } from "@/components/ui";
@@ -242,6 +243,18 @@ export function IncidentForm({
     const fd = new FormData(e.currentTarget);
     fd.set("intent", want);
     setIntent(want);
+    // Checked before posting: a request over the host's size limit is refused before the app can answer.
+    const size = (key: string) => String(fd.get(key) ?? "").length;
+    if (size("sketch") > MAX_SKETCH_CHARS || size("preparedBy.signature") > MAX_SIGNATURE_CHARS) {
+      setError(
+        size("sketch") > MAX_SKETCH_CHARS
+          ? "The sketch is too detailed to save. Clear it and draw it again with fewer strokes."
+          : "The signature could not be read. Clear it and sign again.",
+      );
+      setMissing([]);
+      toast("The report was not saved", "bad");
+      return;
+    }
     start(async () => {
       const result = await saveIncident(fd);
       if (!result) return; // a new report redirects to its own page

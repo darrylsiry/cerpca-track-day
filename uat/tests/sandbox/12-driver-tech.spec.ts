@@ -238,7 +238,7 @@ test.describe("tech inspection: from an open form to approved", () => {
     await expect(step(page, 1)).toContainText("2015 Porsche Cayman");
   });
 
-  test("a photo of the stamped paper form can be uploaded in place of the shop's online record; other file types are refused", async ({ page }) => {
+  test("a photo of the stamped paper form can be uploaded in place of the shop's online record; other file types are refused", async ({ page, browser, problems }) => {
     const ev = currentEvent();
     const inspected = addDays(ev.start, -20);
     await signIn(page, "tessa");
@@ -257,7 +257,17 @@ test.describe("tech inspection: from an open form to approved", () => {
     expect(form().method, "nothing was replaced by the refused upload").toBe("online");
 
     // A photo is accepted.
+    // A file that only claims to be a photo is refused: its first bytes are checked, not its name.
+    await upload.getByLabel("Photo or PDF of the completed form").setInputFiles({ name: "tech-form.jpg", mimeType: "image/jpeg", buffer: Buffer.from("<script>not a photo</script>") });
+    await upload.getByRole("button", { name: "Upload form" }).click();
+    await expect(upload.getByText("That file is not the kind of photo or PDF its name says it is. Save it again as a JPEG, PNG or PDF and upload that.")).toBeVisible();
+
+    // A photo over the limit is caught in the browser, before anything is sent.
+    await upload.getByLabel("Photo or PDF of the completed form").setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024 + 200_000)]) });
+    await expect(upload.getByText(/^That file is 4\.\d MB\. The limit is 4 MB; take the photo at a lower resolution or scan to PDF\.$/)).toBeVisible();
+
     await upload.getByLabel("Photo or PDF of the completed form").setInputFiles({ name: "tech-form.png", mimeType: "image/png", buffer: PNG });
+    await expect(upload.getByText(/^That file is \d/), "the too-big message once a file of an allowed size is chosen").toHaveCount(0);
     await upload.getByRole("button", { name: "Upload form" }).click();
     await expect(page.getByText("Form uploaded. Sign below to submit it")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -271,6 +281,21 @@ test.describe("tech inspection: from an open form to approved", () => {
     expect(res.status()).toBe(200);
     expect(res.headers()["content-type"]).toBe("image/png");
     expect((await res.body()).equals(PNG), "the photo that comes back is the one she uploaded").toBe(true);
+
+    // The photo is reached only through the app, which checks who is asking. Where it is stored is never linked to.
+    const href = (await photo.getAttribute("href"))!;
+    expect(href, "the link to the photo").toMatch(/^\/api\/files\/tech\/[0-9a-f-]+\/[0-9a-f-]+\.png$/);
+    expect(val(`select paper_file from tech_inspections where paper_file = '${href}'`), "the reference kept on her form").toBe(href);
+    const visitor = await openBrowser(browser, problems);
+    expect((await visitor.request.get(href)).status(), "a signed-out visitor").toBe(401);
+    const other = await visitor.newPage();
+    await signIn(other, "owen");
+    expect((await visitor.request.get(href)).status(), "another driver").toBe(403);
+    await visitor.close();
+    const office = await openBrowser(browser, problems);
+    await signIn(await office.newPage(), "marian");
+    expect((await office.request.get(href)).status(), "an administrator of her region").toBe(200);
+    await office.close();
 
     // Step 3 shows the photo in place of a checklist and asks her to check it before signing.
     const review = step(page, 3);
@@ -299,7 +324,11 @@ test.describe("tech inspection: from an open form to approved", () => {
     await expect(step(tessa, 2)).toContainText("Waiting on Tybee Autohaus");
     await expect(step(tessa, 2)).toContainText(/Link sent .+\. It works once and expires .+\. You'll get an alert here when the shop signs\./);
     await expect(tessa.getByText("The email was not sent")).toBeVisible();
-    await expect(tessa.getByText(/Email is not set up in this environment, so nothing went to tech@tybeeautohaus\.example\./)).toBeVisible();
+    // No email service is connected here, so (in a demonstration only) the link is shown to the driver,
+    // and she is told the tech team will know that.
+    await expect(tessa.getByText(/Email is not set up in this demonstration, so nothing went to tech@tybeeautohaus\.example\./)).toBeVisible();
+    await expect(tessa.getByText(/The tech team is told the link was shown to you\./)).toBeVisible();
+    expect(val(`select shop_link_with_driver from tech_inspections where user_id = '${userId("tessa")}' and status = 'with_shop'`), "the form is marked as having had its link shown to the driver").toBe("t");
     const first = await linkOnScreen(tessa);
     // What a user cannot see: the attempt is in the delivery log as not really sent, without the link in it.
     const [status, body] = sql(`select status, body from message_log where to_address = 'tech@tybeeautohaus.example' and kind = 'tech' order by created_at desc limit 1`)[0];

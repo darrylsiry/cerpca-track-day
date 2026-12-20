@@ -11,7 +11,7 @@ import { signWaiver } from "./actions";
  * Agree, type your name, draw your signature. Submitted by hand rather than as
  * a form action so a rejected attempt keeps the name and the drawn signature.
  */
-export function SignWaiverForm({ templateId, defaultName }: { templateId: string; defaultName: string }) {
+export function SignWaiverForm({ templateId, bodyHash, defaultName }: { templateId: string; /** Fingerprint of the wording shown above the form. */ bodyHash: string; defaultName: string }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
@@ -34,6 +34,7 @@ export function SignWaiverForm({ templateId, defaultName }: { templateId: string
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <input type="hidden" name="templateId" value={templateId} />
+      <input type="hidden" name="bodyHash" value={bodyHash} />
       <label className="flex min-h-11 cursor-pointer items-start gap-3 text-[15px] font-semibold">
         <input type="checkbox" name="agree" className="check mt-0.5" />
         <span>I have read and understand this document</span>

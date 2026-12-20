@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Lock } from "lucide-react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
@@ -39,19 +39,34 @@ export default screen(async function StudentPage({
   if (!v.isAdmin && !(await isAssigned(v, studentId))) notFound();
 
   const db = await getDb();
+  const regionEvents = db
+    .select({ id: s.events.id })
+    .from(s.events)
+    .where(eq(s.events.orgId, v.org.id));
   const [people, schedule, logs, promos, myNotes, [member], events] =
     await Promise.all([
       getPeople(v.event.id, [studentId]),
       getSchedule(v.event.id),
+      // This region's history only: what another region logged about the driver is theirs.
       db
         .select()
         .from(s.sessionLogs)
-        .where(eq(s.sessionLogs.studentId, studentId))
+        .where(
+          and(
+            eq(s.sessionLogs.studentId, studentId),
+            inArray(s.sessionLogs.eventId, regionEvents),
+          ),
+        )
         .orderBy(desc(s.sessionLogs.createdAt)),
       db
         .select()
         .from(s.promotions)
-        .where(eq(s.promotions.userId, studentId))
+        .where(
+          and(
+            eq(s.promotions.userId, studentId),
+            eq(s.promotions.orgId, v.org.id),
+          ),
+        )
         .orderBy(desc(s.promotions.createdAt)),
       db
         .select()

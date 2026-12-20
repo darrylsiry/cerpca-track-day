@@ -21,6 +21,12 @@ export const intOrNull = (fd: FormData, key: string) => {
   return Number.isFinite(n) ? Math.trunc(n) : null;
 };
 
+/** A unique-index refusal from Postgres, through either database driver and with or without Drizzle's wrapper. */
+export function isUniqueViolation(err: unknown): boolean {
+  const code = (e: unknown) => (e && typeof e === "object" && "code" in e ? (e as { code?: unknown }).code : undefined);
+  return code(err) === "23505" || code((err as { cause?: unknown } | null)?.cause) === "23505";
+}
+
 /** Turn a thrown error from a Server Action into a result the form can show. */
 export function asFailure(err: unknown): ActionResult {
   // Let Next.js redirects and not-found signals through untouched.

@@ -1,12 +1,18 @@
 "use server";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { getDb, schema as s } from "@/db";
 import type { RunGroup } from "@/db/schema";
 import { plural } from "@/lib/cn";
 import type { ActionResult } from "@/lib/types";
 import { requireAdmin, requireEvent } from "@/server/auth";
+import {
+  afterEmailChange,
+  emailChangeRefusal,
+  isMember,
+  requireMember,
+} from "@/server/members";
 import { endPairings } from "@/server/pairings";
 import { parseRosterFile, type ImportPreview } from "@/server/roster-import";
 import { asFailure, bool, fail, intOrNull, ok, str } from "@/server/util";
@@ -90,13 +96,41 @@ export async function savePerson(
       .from(s.users)
       .where(eq(s.users.email, email))
       .limit(1);
+    let emailWas: string | null = null;
     if (id) {
+      // Only this region's own members can be edited from its roster.
+      const [target] = await db
+        .select()
+        .from(s.users)
+        .where(eq(s.users.id, id))
+        .limit(1);
+      if (!target || !(await isMember(v.org.id, id)))
+        return fail("That person is not a member of this region.");
       if (existing && existing.id !== id)
         return fail("Another person already uses that email address.");
+      if (target.email.toLowerCase() !== email) {
+        // The address is the whole of how someone signs in, so changing it is changing who can be them.
+        const refusal =
+          id === v.user.id ? null : await emailChangeRefusal(v.org.id, id);
+        if (refusal) return fail(refusal);
+        emailWas = target.email;
+      }
       await db.update(s.users).set(person).where(eq(s.users.id, id));
+      if (emailWas)
+        await afterEmailChange({
+          orgId: v.org.id,
+          actor: v.user,
+          user: { id, firstName },
+          from: emailWas,
+          to: email,
+          keepSessions: id === v.user.id,
+        });
     } else if (existing) {
       id = existing.id;
-      await db.update(s.users).set(person).where(eq(s.users.id, id));
+      // Someone this region already knows is updated. Someone who so far belongs only to another region
+      // joins as they are: typing their address must not let this region rewrite their details.
+      if (await isMember(v.org.id, id))
+        await db.update(s.users).set(person).where(eq(s.users.id, id));
     } else {
       const [created] = await db.insert(s.users).values(person).returning();
       id = created.id;
@@ -211,7 +245,11 @@ export async function savePerson(
     refresh();
     return ok(
       userId
-        ? `Saved${pairingNote}`
+        ? `Saved${pairingNote}${
+            emailWas && userId !== v.user.id
+              ? `. ${firstName} now signs in with the new address, has been signed out, and the old address was told`
+              : ""
+          }`
         : `${firstName} ${lastName} added to the roster`,
     );
   } catch (err) {
@@ -290,10 +328,12 @@ export async function addDriverNote(
     const v = await requireAdmin();
     const body = str(fd, "body");
     if (body.length < 3) return fail("Write the note first.");
+    const userId = str(fd, "userId");
+    await requireMember(v.org.id, userId);
     const db = await getDb();
     await db.insert(s.driverNotes).values({
       orgId: v.org.id,
-      userId: str(fd, "userId"),
+      userId,
       authorId: v.user.id,
       eventId: v.event?.id ?? null,
       category: str(fd, "category") || "general",
@@ -339,6 +379,8 @@ export type ImportState =
       step: "preview";
       preview: ImportPreview;
       differences: GroupDifference[];
+      /** People on the roster now whom the file marks as cancelled. */
+      cancellations: string[];
       error?: string;
     }
   | {
@@ -348,6 +390,8 @@ export type ImportState =
       skipped: number;
       /** People whose run group in the app was kept over the file's. */
       kept: number;
+      /** Registrations the file marked as cancelled, now cancelled here too. */
+      cancelled: number;
     };
 
 /**
@@ -458,154 +502,226 @@ export async function importRoster(
             where: pick.where,
           });
       }
-      return { step: "preview", preview, differences };
+      // People the file marks as cancelled who are on the roster now: committing takes them off it.
+      const goneEmails = [
+        ...new Set(
+          preview.rows
+            .filter((r) => r.email && r.status === "cancelled")
+            .map((r) => r.email),
+        ),
+      ];
+      const going = goneEmails.length
+        ? await db
+            .select({ first: s.users.firstName, last: s.users.lastName })
+            .from(s.registrations)
+            .innerJoin(s.users, eq(s.users.id, s.registrations.userId))
+            .where(
+              and(
+                eq(s.registrations.eventId, v.event.id),
+                inArray(s.users.email, goneEmails),
+                ne(s.registrations.status, "cancelled"),
+              ),
+            )
+        : [];
+      return {
+        step: "preview",
+        preview,
+        differences,
+        cancellations: going.map((g) => `${g.first} ${g.last}`).sort(),
+      };
     }
 
     let created = 0;
     let updated = 0;
     let skipped = 0;
     let kept = 0;
-    for (const row of preview.rows) {
-      if (!row.email || !row.groupId || row.status === "cancelled") {
-        skipped += 1;
-        continue;
-      }
-      const [existing] = await db
-        .select()
-        .from(s.users)
-        .where(eq(s.users.email, row.email))
-        .limit(1);
-      const contact = {
-        phone: row.phone,
-        address1: row.address1,
-        city: row.city,
-        state: row.state,
-        zip: row.zip,
-        emergencyName: row.emergencyName,
-        emergencyPhone: row.emergencyPhone,
-        pcaMemberNumber: row.pcaMemberNumber,
-        tshirtSize: row.tshirtSize,
-      };
-      let userId: string;
-      if (existing) {
-        userId = existing.id;
-        // Fill gaps only: what the member has since edited in the app wins over the export.
-        const patch = Object.fromEntries(
-          Object.entries(contact).filter(
-            ([k, val]) => val && !existing[k as keyof typeof contact],
-          ),
-        );
-        if (Object.keys(patch).length)
-          await db.update(s.users).set(patch).where(eq(s.users.id, userId));
-      } else {
-        const [u] = await db
-          .insert(s.users)
-          .values({
-            email: row.email,
-            firstName: row.firstName,
-            lastName: row.lastName,
-            ...contact,
-          })
-          .returning();
-        userId = u.id;
-      }
-      const [member] = await db
-        .select()
-        .from(s.memberships)
-        .where(
-          and(
-            eq(s.memberships.orgId, v.org.id),
-            eq(s.memberships.userId, userId),
-          ),
-        )
-        .limit(1);
-      if (!member)
-        await db
-          .insert(s.memberships)
-          .values({
-            orgId: v.org.id,
-            userId,
-            runGroupId: row.groupId,
-            isInstructor: row.isInstructor,
-            soloApproved: row.isInstructor || row.solo,
-          });
+    // People the export says have cancelled. Their pairings are ended, and the people affected told,
+    // once the import itself is safely saved.
+    const left: string[] = [];
+    // One transaction: either the whole file is applied or none of it is, so a failure part-way
+    // never leaves half a roster behind.
+    await db.transaction(async (tx) => {
+      for (const row of preview.rows) {
+        if (!row.email) {
+          skipped += 1;
+          continue;
+        }
+        if (row.status === "cancelled") {
+          // A cancellation applies to someone already on the roster; it is no reason to add anyone.
+          const [gone] = await tx
+            .select({ regId: s.registrations.id, userId: s.registrations.userId })
+            .from(s.registrations)
+            .innerJoin(s.users, eq(s.users.id, s.registrations.userId))
+            .where(
+              and(
+                eq(s.registrations.eventId, v.event.id),
+                eq(s.users.email, row.email),
+                ne(s.registrations.status, "cancelled"),
+              ),
+            )
+            .limit(1);
+          if (!gone) {
+            skipped += 1;
+            continue;
+          }
+          await tx
+            .update(s.registrations)
+            .set({ status: "cancelled" })
+            .where(eq(s.registrations.id, gone.regId));
+          left.push(gone.userId);
+          continue;
+        }
+        if (!row.groupId) {
+          skipped += 1;
+          continue;
+        }
+        const [existing] = await tx
+          .select()
+          .from(s.users)
+          .where(eq(s.users.email, row.email))
+          .limit(1);
+        const contact = {
+          phone: row.phone,
+          address1: row.address1,
+          city: row.city,
+          state: row.state,
+          zip: row.zip,
+          emergencyName: row.emergencyName,
+          emergencyPhone: row.emergencyPhone,
+          pcaMemberNumber: row.pcaMemberNumber,
+          tshirtSize: row.tshirtSize,
+        };
+        let userId: string;
+        if (existing) {
+          userId = existing.id;
+          // Fill gaps only: what the member has since edited in the app wins over the export.
+          const patch = Object.fromEntries(
+            Object.entries(contact).filter(
+              ([k, val]) => val && !existing[k as keyof typeof contact],
+            ),
+          );
+          if (Object.keys(patch).length)
+            await tx.update(s.users).set(patch).where(eq(s.users.id, userId));
+        } else {
+          const [u] = await tx
+            .insert(s.users)
+            .values({
+              email: row.email,
+              firstName: row.firstName,
+              lastName: row.lastName,
+              ...contact,
+            })
+            .returning();
+          userId = u.id;
+        }
+        const [member] = await tx
+          .select()
+          .from(s.memberships)
+          .where(
+            and(
+              eq(s.memberships.orgId, v.org.id),
+              eq(s.memberships.userId, userId),
+            ),
+          )
+          .limit(1);
+        if (!member)
+          await tx
+            .insert(s.memberships)
+            .values({
+              orgId: v.org.id,
+              userId,
+              runGroupId: row.groupId,
+              isInstructor: row.isInstructor,
+              soloApproved: row.isInstructor || row.solo,
+            });
 
-      let [vehicle] = await db
-        .select()
-        .from(s.vehicles)
-        .where(
-          and(eq(s.vehicles.userId, userId), eq(s.vehicles.isPrimary, true)),
-        )
-        .limit(1);
-      if (!vehicle && (row.make || row.model)) {
-        [vehicle] = await db
-          .insert(s.vehicles)
-          .values({
-            userId,
-            year: row.year,
-            make: row.make || "Unknown",
-            model: row.model || "",
-            color: row.color,
-            carNumber: row.carNumber,
-          })
-          .returning();
+        let [vehicle] = await tx
+          .select()
+          .from(s.vehicles)
+          .where(
+            and(eq(s.vehicles.userId, userId), eq(s.vehicles.isPrimary, true)),
+          )
+          .limit(1);
+        if (!vehicle && (row.make || row.model)) {
+          [vehicle] = await tx
+            .insert(s.vehicles)
+            .values({
+              userId,
+              year: row.year,
+              make: row.make || "Unknown",
+              model: row.model || "",
+              color: row.color,
+              carNumber: row.carNumber,
+            })
+            .returning();
+        }
+        const [reg] = await tx
+          .select()
+          .from(s.registrations)
+          .where(
+            and(
+              eq(s.registrations.eventId, v.event.id),
+              eq(s.registrations.userId, userId),
+            ),
+          )
+          .limit(1);
+        // A re-import must not undo a promotion or a group change made in the app.
+        const group = importGroup(
+          v.groups,
+          row.groupId,
+          { regGroupId: reg?.runGroupId, memberGroupId: member?.runGroupId },
+          preferFile,
+        );
+        if (group.where && !preferFile) kept += 1;
+        const values = {
+          runGroupId: group.groupId,
+          vehicleId: vehicle?.id ?? null,
+          carNumber: row.carNumber ?? vehicle?.carNumber ?? null,
+          isInstructor: row.isInstructor || Boolean(member?.isInstructor),
+          status: row.status,
+          tshirtSize: row.tshirtSize,
+          source: "import",
+          externalId: row.externalId,
+        };
+        if (reg) {
+          await tx
+            .update(s.registrations)
+            .set(values)
+            .where(eq(s.registrations.id, reg.id));
+          updated += 1;
+        } else {
+          await tx
+            .insert(s.registrations)
+            .values({
+              eventId: v.event.id,
+              userId,
+              solo: Boolean(member?.soloApproved) || row.isInstructor || row.solo,
+              ...values,
+            });
+          created += 1;
+        }
       }
-      const [reg] = await db
-        .select()
-        .from(s.registrations)
-        .where(
-          and(
-            eq(s.registrations.eventId, v.event.id),
-            eq(s.registrations.userId, userId),
-          ),
-        )
-        .limit(1);
-      // A re-import must not undo a promotion or a group change made in the app.
-      const group = importGroup(
-        v.groups,
-        row.groupId,
-        { regGroupId: reg?.runGroupId, memberGroupId: member?.runGroupId },
-        preferFile,
-      );
-      if (group.where && !preferFile) kept += 1;
-      const values = {
-        runGroupId: group.groupId,
-        vehicleId: vehicle?.id ?? null,
-        carNumber: row.carNumber ?? vehicle?.carNumber ?? null,
-        isInstructor: row.isInstructor || Boolean(member?.isInstructor),
-        status: row.status,
-        tshirtSize: row.tshirtSize,
-        source: "import",
-        externalId: row.externalId,
-      };
-      if (reg) {
-        await db
-          .update(s.registrations)
-          .set(values)
-          .where(eq(s.registrations.id, reg.id));
-        updated += 1;
-      } else {
-        await db
-          .insert(s.registrations)
-          .values({
-            eventId: v.event.id,
-            userId,
-            solo: Boolean(member?.soloApproved) || row.isInstructor || row.solo,
-            ...values,
-          });
-        created += 1;
-      }
-    }
+    });
+    for (const userId of left)
+      await endPairings(v.event.id, userId, {
+        asInstructor: true,
+        asStudent: true,
+      });
     refresh();
-    return { step: "done", created, updated, skipped, kept };
+    return {
+      step: "done",
+      created,
+      updated,
+      skipped,
+      kept,
+      cancelled: left.length,
+    };
   } catch (err) {
     console.error(err);
     return {
       step: "choose",
-      error:
-        err instanceof Error
-          ? err.message
-          : "The import failed. Nothing was changed.",
+      // True as written: the import runs in one transaction.
+      error: `The import failed and nothing was changed.${err instanceof Error && err.message ? ` ${err.message}` : ""}`,
     };
   }
 }

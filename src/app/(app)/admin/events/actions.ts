@@ -6,6 +6,7 @@ import { cookies } from "next/headers";
 import { getDb, schema as s } from "@/db";
 import { addDays, daysBetween } from "@/lib/time";
 import type { ActionResult } from "@/lib/types";
+import { bumpSchedule } from "@/server/admin";
 import { EVENT_COOKIE, requireAdmin } from "@/server/auth";
 import { asFailure, fail, ok, str } from "@/server/util";
 
@@ -56,20 +57,28 @@ export async function saveEvent(
         .where(and(eq(s.events.id, id), eq(s.events.orgId, v.org.id)))
         .limit(1);
       if (!before) return fail("That event no longer exists.");
-      await db.update(s.events).set(base).where(eq(s.events.id, id));
-      // Moving the dates carries the schedule with it.
+      // Moving the dates carries the schedule with it, in one transaction: the event never has its
+      // new dates with some of its sessions still on the old ones.
       const shift = daysBetween(before.startDate, startDate);
-      if (shift !== 0) {
-        const items = await db
+      await db.transaction(async (tx) => {
+        await tx.update(s.events).set(base).where(eq(s.events.id, id));
+        if (shift === 0) return;
+        const items = await tx
           .select()
           .from(s.scheduleItems)
           .where(eq(s.scheduleItems.eventId, id));
         for (const i of items)
-          await db
+          await tx
             .update(s.scheduleItems)
-            .set({ day: addDays(i.day, shift) })
+            .set({
+              day: addDays(i.day, shift),
+              // "Moved from" is a place in the old dates; it moves with the session.
+              movedFromDay: i.movedFromDay ? addDays(i.movedFromDay, shift) : null,
+            })
             .where(eq(s.scheduleItems.id, i.id));
-      }
+      });
+      // Open apps re-read the schedule when its version changes.
+      if (shift !== 0) await bumpSchedule(id);
       refresh();
       return ok("Event saved");
     }

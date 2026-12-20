@@ -1,9 +1,9 @@
-import { ArrowRight, Check, ChevronRight, CircleDashed, LogOut } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, CircleDashed } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { signOut } from "@/app/login/actions";
 import { PushToggle } from "@/components/push-toggle";
 import { ScrollToHash } from "@/components/scroll-to-hash";
+import { SignOutButton } from "@/components/sign-out-button";
 import { screen } from "@/components/shell/skeleton";
 import { Card, CarNumber, DefList, EmptyState, GroupChip, PageHeader, Pill } from "@/components/ui";
 import { cn, fullName, initials, vehicleLabel } from "@/lib/cn";
@@ -273,11 +273,7 @@ export default screen(async function ProfilePage() {
             )}
           </Card>
 
-          <form action={signOut}>
-            <button className="flex h-12 w-full items-center justify-center gap-2 rounded-[12px] border border-line-strong bg-surface text-[15px] font-semibold hover:bg-sunk">
-              <LogOut className="size-4" aria-hidden /> Sign out
-            </button>
-          </form>
+          <SignOutButton />
         </div>
       </div>
     </>

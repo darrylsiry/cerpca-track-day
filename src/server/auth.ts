@@ -183,6 +183,7 @@ export type Viewer = {
   org: Organization;
   membership: Membership;
   isAdmin: boolean;
+  /** An instructor of the region, or instructing at the event in focus. */
   isInstructor: boolean;
   groups: RunGroup[];
   /** The event in focus: this weekend's by default; administrators can switch to any other. */
@@ -257,7 +258,9 @@ export const getViewer = cache(async (): Promise<Viewer> => {
     org,
     membership,
     isAdmin: membership.isAdmin,
-    isInstructor: membership.isInstructor,
+    // A standing instructor of the region, or someone marked as instructing at this event: either way
+    // they can be paired with students, so they get the instructor screens.
+    isInstructor: membership.isInstructor || Boolean(registration?.isInstructor),
     groups,
     event,
     track: track ?? null,

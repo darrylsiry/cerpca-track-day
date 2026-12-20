@@ -15,8 +15,14 @@ import { getDb, schema as s } from "@/db";
 import { fullName } from "@/lib/cn";
 import { dateTime } from "@/lib/time";
 import { requireAdmin } from "@/server/auth";
-import { sha256 } from "@/server/util";
-import { activeTemplates, isCurrent, signaturesFor } from "@/server/waivers";
+import {
+  activeTemplates,
+  isCurrent,
+  paragraphs,
+  signaturesFor,
+  wordingHash,
+  wordingsFor,
+} from "@/server/waivers";
 import { remindPerson } from "../../actions";
 
 export const metadata: Metadata = { title: "Signed waivers" };
@@ -58,6 +64,8 @@ export default screen(async function PersonWaiversPage({
     activeTemplates(v.org.id),
     signaturesFor(v.event.id, userId),
   ]);
+  // The text each signature was made against, where it differs from what is in use today.
+  const wordings = await wordingsFor([...signatures.values()]);
   const outstanding = templates.filter(
     (t) => t.required && !isCurrent(t, signatures.get(t.id)),
   ).length;
@@ -80,6 +88,11 @@ export default screen(async function PersonWaiversPage({
         {templates.map((t) => {
           const sig = signatures.get(t.id);
           const current = isCurrent(t, sig);
+          const sameWording = sig?.bodyHash === wordingHash(t.body);
+          const asSigned =
+            sig?.bodyHash && !sameWording
+              ? wordings.get(`${t.id}:${sig.bodyHash}`)
+              : undefined;
           return (
             <li key={t.id}>
               <Card className="px-4 py-4 sm:px-6 sm:py-5">
@@ -125,15 +138,31 @@ export default screen(async function PersonWaiversPage({
                         [
                           "Wording",
                           sig.bodyHash
-                            ? sig.bodyHash === sha256(t.body)
+                            ? sameWording
                               ? "Matches the wording in use today"
-                              : "Signed different wording from what is in use today"
+                              : asSigned
+                                ? "Signed different wording from what is in use today (shown below)"
+                                : "Signed different wording from what is in use today; that wording was not kept"
                             : "No fingerprint recorded",
                         ],
                         ["IP address", sig.ip ?? ""],
                         ["Device", sig.userAgent ?? ""],
                       ]}
                     />
+                    {asSigned ? (
+                      <details className="mt-3 rounded-[10px] border border-line bg-paper px-4 py-3">
+                        <summary className="cursor-pointer font-semibold">
+                          The wording as signed
+                        </summary>
+                        <div className="prose-td mt-2">
+                          {paragraphs(asSigned.body).map((p, i) => (
+                            <p key={i} className="whitespace-pre-line">
+                              {p}
+                            </p>
+                          ))}
+                        </div>
+                      </details>
+                    ) : null}
                   </>
                 ) : (
                   <p className="mt-2 text-[15px] text-ink-2">

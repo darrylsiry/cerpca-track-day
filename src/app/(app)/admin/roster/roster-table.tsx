@@ -401,6 +401,9 @@ function ImportSheet() {
           updated{state.skipped ? `, ${state.skipped} skipped` : ""}.
           {state.kept
             ? ` ${plural(state.kept, "person", "people")} kept the run group they have in the app.`
+            : ""}
+          {state.cancelled
+            ? ` ${plural(state.cancelled, "registration was", "registrations were")} cancelled, as the file says; any pairings they had are ended.`
             : ""}{" "}
           Close this panel to see the roster.
         </Notice>
@@ -534,14 +537,32 @@ function ImportSheet() {
                   </label>
                 </Notice>
               ) : null}
+              {state.cancellations.length ? (
+                <Notice
+                  tone="warn"
+                  title={`${plural(state.cancellations.length, "registration", "registrations")} will be cancelled`}
+                >
+                  On the roster now, and marked as cancelled in the file:{" "}
+                  <strong>
+                    {state.cancellations.slice(0, 8).join(", ")}
+                    {state.cancellations.length > 8
+                      ? ` and ${state.cancellations.length - 8} more`
+                      : ""}
+                  </strong>
+                  . Importing takes them off the roster and ends any pairing
+                  they have.
+                </Notice>
+              ) : null}
               <SubmitButton
                 name="intent"
                 value="commit"
                 className="w-full"
                 pendingLabel="Importing…"
-                disabled={!ready}
+                disabled={!ready && !state.cancellations.length}
               >
-                Import {plural(ready, "person", "people")}
+                {ready || !state.cancellations.length
+                  ? `Import ${plural(ready, "person", "people")}`
+                  : `Cancel ${plural(state.cancellations.length, "registration")}`}
               </SubmitButton>
             </div>
           ) : (

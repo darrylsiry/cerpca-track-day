@@ -29,6 +29,7 @@ import {
   shopVerified,
 } from "@/server/tech";
 import { FlagList, InspectionView } from "../_components/inspection-view";
+import { ShopLink } from "../_components/shop-link";
 import { approveInspection, remindDriver, requestChanges } from "../actions";
 
 export const metadata: Metadata = { title: "Tech form" };
@@ -214,6 +215,12 @@ export default screen(async function AdminTechDetailPage({
                 >
                   Send {driver.firstName} a reminder
                 </ActionButton>
+                {insp.status === "with_shop" ? (
+                  <ShopLink
+                    id={insp.id}
+                    shopName={insp.shopName ?? "the shop"}
+                  />
+                ) : null}
               </div>
             )}
           </Card>

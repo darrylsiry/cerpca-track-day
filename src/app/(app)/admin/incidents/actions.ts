@@ -19,7 +19,9 @@ import type {
   IncidentParty,
   YesNo,
 } from "@/lib/types";
+import { MAX_SIGNATURE_CHARS, MAX_SKETCH_CHARS } from "@/lib/uploads";
 import { requireAdmin } from "@/server/auth";
+import { isMember } from "@/server/members";
 import { asFailure, bool, fail, ok, str, strs } from "@/server/util";
 
 const criteriaKeys = INCIDENT_CRITERIA.map((c) => c.key);
@@ -104,7 +106,7 @@ export async function saveIncident(
     const disposition = str(formData, "transport.disposition");
 
     const sigIn = str(formData, "preparedBy.signature");
-    if (sigIn && (!sigIn.startsWith("data:image/") || sigIn.length > 1_500_000))
+    if (sigIn && (!sigIn.startsWith("data:image/") || sigIn.length > MAX_SIGNATURE_CHARS))
       return fail("The signature could not be read. Clear it and sign again.");
     const prevPrepared = existing?.data.preparedBy;
 
@@ -160,7 +162,7 @@ export async function saveIncident(
     else if (sketchIn) {
       if (
         !sketchIn.startsWith("data:image/png;base64,") ||
-        sketchIn.length > 4_000_000
+        sketchIn.length > MAX_SKETCH_CHARS
       )
         return fail(
           "The sketch could not be saved. Clear it and draw it again.",
@@ -179,6 +181,11 @@ export async function saveIncident(
     if (status !== "sent")
       status = intent === "final" && !missing.length ? "final" : "draft";
 
+    // The driver picked from the roster is linked to the report; anyone else is recorded by name only.
+    const driverUserId = str(formData, "driverUserId");
+    if (driverUserId && !(await isMember(v.org.id, driverUserId)))
+      return fail("Choose the driver from this event's roster, or type their details in.");
+
     const firstSentence =
       data.description.split(/(?<=[.!?])\s/)[0]?.slice(0, 200) ?? "";
     const values = {
@@ -188,7 +195,7 @@ export async function saveIncident(
       location: top.data.location || null,
       criteria,
       hasInjury,
-      driverUserId: str(formData, "driverUserId") || null,
+      driverUserId: driverUserId || null,
       driverName: data.driver.name || null,
       summary: top.data.summary || firstSentence || null,
       data,

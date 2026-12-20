@@ -94,7 +94,9 @@ export async function decidePromotion(
     if (p.status !== "proposed")
       return fail("This recommendation has already been decided.");
 
-    await db
+    // The decision is claimed in one statement. If two administrators decide at the same moment,
+    // only one of them changes the record, applies the change and sends the alerts.
+    const [mine] = await db
       .update(s.promotions)
       .set({
         status: approve ? "approved" : "declined",
@@ -102,7 +104,12 @@ export async function decidePromotion(
         decidedAt: new Date(),
         decisionNote: note || null,
       })
-      .where(eq(s.promotions.id, p.id));
+      .where(and(eq(s.promotions.id, p.id), eq(s.promotions.status, "proposed")))
+      .returning({ id: s.promotions.id });
+    if (!mine) {
+      refresh();
+      return fail("Another administrator decided this recommendation a moment ago.");
+    }
     const applyNow = bool(fd, "applyNow");
     const stillPaired = approve ? await applyPromotion(v, p, applyNow) : false;
 
@@ -180,6 +187,11 @@ export async function promoteDirect(
       kind === "solo" ? member.runGroupId : str(fd, "toGroupId");
     if (kind === "group" && (!toGroupId || toGroupId === member.runGroupId))
       return fail("Choose a different run group to move this driver to.");
+    if (
+      kind === "group" &&
+      !v.groups.some((g) => g.id === toGroupId && !g.isInstructorGroup)
+    )
+      return fail("Choose one of this region's run groups.");
     if (kind === "solo" && member.soloApproved)
       return fail("This driver is already signed off solo.");
     const applyNow = bool(fd, "applyNow");

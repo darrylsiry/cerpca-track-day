@@ -6,7 +6,7 @@ import { ButtonLink, Card, DefList, EmptyState, Notice, PageHeader, Pill } from 
 import { fullName } from "@/lib/cn";
 import { dateTime } from "@/lib/time";
 import { getViewer } from "@/server/auth";
-import { activeTemplates, isCurrent, paragraphs, signaturesFor } from "@/server/waivers";
+import { activeTemplates, isCurrent, paragraphs, signaturesFor, wordingHash, wordingsFor } from "@/server/waivers";
 import { SignWaiverForm } from "../sign-form";
 
 export const metadata: Metadata = { title: "Waiver" };
@@ -38,6 +38,11 @@ export default screen(async function WaiverPage({ params }: { params: Promise<{ 
   const sig = signatures.get(template.id);
   const current = isCurrent(template, sig);
   const next = templates.find((t) => t.id !== template.id && t.required && !isCurrent(t, signatures.get(t.id)));
+  const bodyHash = wordingHash(template.body);
+  // A document can be corrected without asking for new signatures. Someone who has signed is then
+  // shown the wording they signed, not the corrected one.
+  const signedWording = current && sig?.bodyHash && sig.bodyHash !== bodyHash ? (await wordingsFor([sig])).get(`${template.id}:${sig.bodyHash}`) : undefined;
+  const body = signedWording?.body ?? template.body;
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -69,11 +74,14 @@ export default screen(async function WaiverPage({ params }: { params: Promise<{ 
 
       <Card className="px-4 py-5 sm:px-7 sm:py-6">
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="eyebrow text-ink-2">The document</h2>
+          <h2 className="eyebrow text-ink-2">{signedWording ? "The document as you signed it" : "The document"}</h2>
           <Pill>Version {template.version}</Pill>
         </div>
+        {signedWording ? (
+          <p className="mb-3 text-sm text-ink-2">The region has corrected this document since you signed it, without changing what you agreed to. This is the wording you signed.</p>
+        ) : null}
         <div className="prose-td">
-          {paragraphs(template.body).map((p, i) => (
+          {paragraphs(body).map((p, i) => (
             <p key={i} className="whitespace-pre-line">
               {p}
             </p>
@@ -100,7 +108,7 @@ export default screen(async function WaiverPage({ params }: { params: Promise<{ 
       ) : (
         <Card className="mt-4 px-4 py-5 sm:px-7 sm:py-6">
           <h2 className="eyebrow mb-3 text-ink-2">Sign</h2>
-          <SignWaiverForm templateId={template.id} defaultName={fullName(v.user)} />
+          <SignWaiverForm templateId={template.id} bodyHash={bodyHash} defaultName={fullName(v.user)} />
         </Card>
       )}
     </div>

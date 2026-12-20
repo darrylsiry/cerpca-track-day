@@ -658,3 +658,328 @@ test.describe("an instructor's double bookings are worked out from the schedule"
     expect(clashesIfPaired(weekend, instructor, [owen], owen)).toEqual([]);
   });
 });
+
+// ───── hardening: what one person or one region is shown stays with them
+
+/** An administrator's own browser, with confirmation dialogs accepted as they come up. */
+async function office(browser: Parameters<typeof openBrowser>[0], problems: string[], who: "marian" | "hank" = "marian") {
+  const ctx = await openBrowser(browser, problems);
+  const page = await ctx.newPage();
+  await signIn(page, who);
+  return { ctx, page };
+}
+
+test.describe("what is sent to some people is not shown to others", () => {
+  test("an announcement to administrators is not revealed to a driver by the live-update check", async ({ page, browser, problems }) => {
+    await signIn(page, "owen");
+    const live = async (p: Page) => (await (await p.context().request.get("/api/live")).json()) as { a: string | null; t?: string };
+    const before = await live(page);
+
+    const { ctx, page: admin } = await office(browser, problems);
+    const title = `UAT ${T} event team only`;
+    await go(admin, "/admin/announcements");
+    await admin.getByLabel("Title").fill(title);
+    await admin.getByRole("textbox", { name: "Message" }).fill("For the event team, not for drivers.");
+    await pick(admin.getByRole("radio", { name: /^Administrators/ }));
+    await admin.getByRole("button", { name: /^Send to \d+ (person|people)$/ }).click();
+    await expect(toast(admin, /^Sent to \d+ (person|people)$/)).toBeVisible();
+
+    // The administrator who received it is told about it; the driver's answer has not changed at all.
+    expect((await live(admin)).t, "the newest announcement in the administrator's own inbox").toBe(title);
+    const after = await live(page);
+    expect(after.t ?? null, "the title a driver's app is given").not.toBe(title);
+    expect(after.a, "the newest announcement a driver's app knows of").toBe(before.a);
+    await ctx.close();
+  });
+});
+
+test.describe("an administrator manages their own region's people, and nobody else's", () => {
+  test("a person from outside the region cannot be edited by sending their id with the roster form", async ({ browser, problems }) => {
+    // No screen can create someone outside the region, so this test writes one person straight into the
+    // sandbox's database, and removes them afterwards.
+    const outsider = { id: `uat-outsider-${T}`, email: `uat-outsider-${T}@example.com` };
+    sql(`insert into users (id, email, first_name, last_name) values ('${outsider.id}', '${outsider.email}', 'Outside', 'Region')`);
+    const { ctx, page } = await office(browser, problems);
+    try {
+      const someone = drivers("true", "u.last_name, u.first_name")[0];
+      await go(page, `/admin/roster/${someone.id}`);
+      await page.getByRole("button", { name: "Edit" }).click();
+      const form = sheet(page);
+      await expect(form.getByLabel("Email")).toHaveValue(someone.email);
+      // The form carries the person's id in a hidden field. Swap it for the outsider's, as a tampered request would.
+      await form.locator("input[name=userId]").evaluate((el, id) => ((el as HTMLInputElement).value = id), outsider.id);
+      await form.getByLabel("Email").fill(`uat-taken-over-${T}@example.com`);
+      await form.getByRole("button", { name: "Save changes" }).click();
+      await expect(form.getByText("That person is not a member of this region.")).toBeVisible();
+      expect(sql(`select email, first_name from users where id = '${outsider.id}'`)[0], "the outsider's record").toEqual([outsider.email, "Outside"]);
+      expect(val(`select email from users where id = '${someone.id}'`), "the driver whose form it was").toBe(someone.email);
+    } finally {
+      sql(`delete from users where id = '${outsider.id}'`);
+      await ctx.close();
+    }
+  });
+
+  test("changing a member's sign-in address signs them out, tells the old address and is recorded; an administrator's cannot be changed", async ({ browser, problems, asEmail }) => {
+    // Someone no earlier test has asked a code for, so signing in as them is within the limits.
+    const who = drivers(`not exists (select 1 from otp_codes o where o.email = u.email and o.created_at > now() - interval '61 minutes')`, "u.first_name, u.last_name")[0];
+    expect(who, "a driver to work on").toBeTruthy();
+    const theirs = await asEmail(who.email);
+    expect(count(`select count(*) from sessions where user_id = '${who.id}'`), "their sessions before the change").toBeGreaterThan(0);
+
+    const { ctx, page } = await office(browser, problems);
+    const changed = `uat-moved-${T}@example.com`;
+    const setEmail = async (id: string, to: string) => {
+      await go(page, `/admin/roster/${id}`);
+      await page.getByRole("button", { name: "Edit" }).click();
+      await sheet(page).getByLabel("Email").fill(to);
+      await sheet(page).getByRole("button", { name: "Save changes" }).click();
+    };
+    await setEmail(who.id, changed);
+    await expect(toast(page, new RegExp(`^Saved.*${who.first} now signs in with the new address, has been signed out, and the old address was told$`))).toBeVisible();
+
+    expect(val(`select email from users where id = '${who.id}'`)).toBe(changed);
+    expect(count(`select count(*) from sessions where user_id = '${who.id}'`), "their sessions after the change").toBe(0);
+    expect(sql(`select action, detail->>'from', detail->>'to' from audit_log where subject_user_id = '${who.id}' order by created_at desc limit 1`)[0], "the record of the change").toEqual(["email_changed", who.email, changed]);
+    expect(val(`select subject from message_log where to_address = '${who.email}' and kind = 'account' order by created_at desc limit 1`), "the email to the old address").toBe("Your Track Day sign-in email address was changed");
+    // The browser they were signed in on is signed out.
+    await theirs.goto("/home");
+    await expect(theirs).toHaveURL(/\/login/);
+
+    // An administrator's address is not the roster's to change: whoever holds it can sign in as them.
+    const hank = val(`select id from users where email = '${PEOPLE.hank.email}'`);
+    await setEmail(hank, `uat-not-hank-${T}@example.com`);
+    await expect(sheet(page).getByText(/^This person is an administrator, and their email address is how they sign in, so it cannot be changed from the roster\./)).toBeVisible();
+    expect(val(`select email from users where id = '${hank}'`)).toBe(PEOPLE.hank.email);
+    await page.keyboard.press("Escape");
+
+    // Put the driver's address back.
+    await setEmail(who.id, who.email);
+    await expect(toast(page, /^Saved/)).toBeVisible();
+    expect(val(`select email from users where id = '${who.id}'`)).toBe(who.email);
+    await ctx.close();
+  });
+});
+
+test.describe("tech forms: the shop's link, and stickers", () => {
+  test("a form whose shop link was shown to the driver says so to the reviewer", async ({ browser, problems }) => {
+    // With no email service connected (as here, and in any demonstration) the link is shown to the driver.
+    // The form is marked, so the tech team knows the shop's part did not arrive by the shop's own inbox.
+    const id = val(`select id from tech_inspections where event_id = '${event().id}' and shop_link_with_driver and method = 'online' and mechanic_signed_at is not null limit 1`);
+    expect(id, "a form the shop signed after the driver was shown the link").toBeTruthy();
+    const { ctx, page } = await office(browser, problems);
+    await go(page, `/admin/tech/${id}`);
+    await expect(page.getByRole("main")).toContainText("The shop's link was shown to the driver, not emailed to the shop: confirm with the shop that they filled this in");
+    await ctx.close();
+  });
+
+  test("a revoked sticker number is never issued again, and two cars cannot hold the same number", async ({ browser, problems }) => {
+    const e = event();
+    // The car holding the highest number at the event: revoking it must not free that number.
+    const [car] = sql(`select t.user_id, t.sticker_number, u.first_name from tech_inspections t join users u on u.id = t.user_id
+                        where t.event_id = '${e.id}' and t.sticker_issued_at is not null and t.status = 'approved' order by t.sticker_number desc limit 1`);
+    expect(car, "a car with a sticker").toBeTruthy();
+    const [userId, number] = car;
+    // The highest number ever used at the event, on a car now or revoked earlier.
+    const highest = Math.max(
+      ...sql(`select sticker_number from tech_inspections where event_id = '${e.id}' and sticker_number is not null
+              union all select jsonb_array_elements_text(revoked_stickers) from tech_inspections where event_id = '${e.id}'`).map((r) => Number(r[0].match(/(\d+)$/)?.[1] ?? 0)),
+    );
+    const { ctx, page } = await office(browser, problems);
+    await go(page, `/admin/tech/grid?u=${userId}`);
+    await page.getByRole("button", { name: "Revoke sticker" }).click();
+    await expect(toast(page, `Sticker ${number} revoked`)).toBeVisible();
+    expect(val(`select revoked_stickers::text from tech_inspections where event_id = '${e.id}' and user_id = '${userId}'`), "numbers this car has had").toContain(number);
+
+    // The ten checks made before the first sticker are still ticked; tick them if they are not.
+    const issue = page.getByRole("button", { name: "Issue sticker" });
+    await expect(issue).toBeVisible();
+    if (await issue.isDisabled()) await page.getByRole("button", { name: "Check all 10" }).click();
+    await issue.click();
+    await expect(toast(page, /^Sticker \S+ issued/)).toBeVisible();
+    const again = val(`select sticker_number from tech_inspections where event_id = '${e.id}' and user_id = '${userId}'`);
+    expect(again, "the number issued after the revoke").not.toBe(number);
+    expect(Number(again.match(/(\d+)$/)?.[1]), "it continues the sequence past every number used so far, revoked ones included").toBe(highest + 1);
+
+    // The database itself refuses a second car with the same number at the event.
+    const other = val(`select id from tech_inspections where event_id = '${e.id}' and sticker_number is null limit 1`);
+    expect(other, "a car without a sticker").toBeTruthy();
+    expect(() => sql(`update tech_inspections set sticker_number = '${again}' where id = '${other}'`), "giving a second car the same number").toThrow(/tech_event_sticker/);
+    await ctx.close();
+  });
+});
+
+test.describe("the roster import applies cancellations", () => {
+  test("someone marked as cancelled in the file is listed before importing, and comes off the roster", async ({ browser, problems }) => {
+    const e = event();
+    const driver = drivers("r.status = 'confirmed' and not exists (select 1 from instructor_assignments a where a.event_id = r.event_id and a.student_id = u.id)", "u.last_name desc, u.first_name")[0];
+    expect(driver, "a confirmed driver").toBeTruthy();
+    const status = () => val(`select status from registrations where id = '${driver.regId}'`);
+    const csv = (state: string) => ["First Name,Last Name,Email,Run Group,Status", `${driver.first},${driver.last},${driver.email},${driver.group},${state}`].join("\r\n");
+    const { ctx, page } = await office(browser, problems);
+    const preview = async (state: string) => {
+      await go(page, "/admin/roster");
+      await page.getByRole("button", { name: "Import" }).click();
+      const panel = sheet(page);
+      await panel.getByLabel("Export file (.csv or .xls)").setInputFiles({ name: "clubregistration-export.csv", mimeType: "text/csv", buffer: Buffer.from(csv(state)) });
+      await panel.getByRole("button", { name: "Preview import" }).click();
+      return panel;
+    };
+
+    const panel = await preview("Cancelled");
+    await expect(panel.getByText("1 registration will be cancelled")).toBeVisible();
+    await expect(panel).toContainText(driver.name);
+    expect(status(), "nothing changes at the preview").toBe("confirmed");
+    await panel.getByRole("button", { name: "Cancel 1 registration" }).click();
+    await expect(panel.getByText("Import finished")).toBeVisible();
+    await expect(panel).toContainText("1 registration was cancelled, as the file says");
+    expect(status()).toBe("cancelled");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("main").getByRole("link", { name: `${driver.last}, ${driver.first}` })).toHaveCount(0);
+    expect(count(`select count(*) from registrations where event_id = '${e.id}' and user_id = '${driver.id}'`), "their registration is kept, as cancelled").toBe(1);
+
+    // The same file with the cancellation withdrawn puts them back.
+    const back = await preview("Confirmed");
+    await back.getByRole("button", { name: "Import 1 person" }).click();
+    await expect(back.getByText("Import finished")).toBeVisible();
+    expect(status()).toBe("confirmed");
+    await ctx.close();
+  });
+});
+
+test.describe("changes made at the same moment each count once", () => {
+  test("two delays sent together both apply, one after the other", async ({ browser, problems }) => {
+    const e = event();
+    const NOTE2 = `UAT ${T} concurrency`;
+    const mine = () => {
+      const [r] = sql(`select start_min, end_min from schedule_items where event_id = '${e.id}' and note = '${q(NOTE2)}'`);
+      return r ? { start: Number(r[0]), end: Number(r[1]) } : null;
+    };
+    expect(count(`select count(*) from schedule_items where event_id = '${e.id}' and day = '${e.start}' and start_min >= ${21 * 60 + 55}`), "other items after 9:55 PM on the first day").toBe(0);
+    const { ctx, page } = await office(browser, problems);
+    await go(page, `/admin/schedule?day=${e.start}`);
+    await page.getByRole("button", { name: "Add item" }).click();
+    const form = sheet(page);
+    await form.getByLabel("Starts").fill("22:00");
+    await form.getByLabel("Ends").fill("22:20");
+    await pick(form.getByRole("checkbox", { name: "Green", exact: true }));
+    await form.getByLabel("Note").fill(NOTE2);
+    await form.getByRole("checkbox", { name: NOTIFY }).uncheck();
+    await form.getByRole("button", { name: "Add to schedule" }).click();
+    await expect(toast(page, "Added to the schedule")).toBeVisible();
+    expect(mine()).toEqual({ start: 22 * 60, end: 22 * 60 + 20 });
+
+    // One delay of five minutes through the screen, recorded; then two more copies of it at the same instant.
+    await page.getByRole("button", { name: "Delay or advance" }).click();
+    const delay = sheet(page);
+    await delay.getByLabel("Starting from").fill("21:55");
+    await delay.getByLabel("Move by (minutes)").fill("5");
+    await delay.getByLabel("Direction").selectOption({ label: "Later" });
+    const alert = delay.getByRole("checkbox", { name: /alert/i });
+    if (await alert.count()) await alert.first().uncheck();
+    const sent = await captureAction(page, () => delay.getByRole("button", { name: "Move the schedule" }).click());
+    await expect(toast(page, /^1 items? moved 5 minutes later$/)).toBeVisible();
+    expect(mine()).toEqual({ start: 22 * 60 + 5, end: 22 * 60 + 25 });
+    const answers = await Promise.all([replay(page, sent), replay(page, sent)]);
+    for (const a of answers) expect(a.status()).toBeLessThan(500);
+    // Fifteen minutes in all. If the two had both read the old time before either wrote, it would be ten.
+    expect(mine(), "after three delays of five minutes").toEqual({ start: 22 * 60 + 15, end: 22 * 60 + 35 });
+    await ctx.close();
+  });
+});
+
+test.describe("the wording someone signed is kept", () => {
+  test("a document corrected after signing still shows each signer the wording they signed", async ({ browser, problems, page }) => {
+    const e = event();
+    // A document Owen has signed in its current version. He is only looked at, not changed.
+    const owen = val(`select id from users where email = '${PEOPLE.owen.email}'`);
+    // The wording runs over several lines, so it is read as hex and decoded here.
+    const [doc] = sql(`select t.id, t.title, encode(convert_to(t.body, 'UTF8'), 'hex') from waiver_templates t join waiver_signatures g on g.template_id = t.id
+                        where g.event_id = '${e.id}' and g.user_id = '${owen}' and g.template_version = t.version and t.active order by t.sort_order limit 1`);
+    expect(doc, "a document Owen has signed").toBeTruthy();
+    const [docId, title] = doc;
+    const original = Buffer.from(doc[2], "hex").toString("utf8");
+    const stored = () => Buffer.from(val(`select encode(convert_to(body, 'UTF8'), 'hex') from waiver_templates where id = '${docId}'`), "hex").toString("utf8");
+    const correction = `Corrected for UAT ${T}: the paddock speed limit is 5 mph.`;
+    const { ctx, page: admin } = await office(browser, problems);
+    const setWording = async (body: string) => {
+      await go(admin, "/admin/waivers?tab=documents");
+      await admin.locator("main").getByRole("listitem").filter({ has: admin.getByText(title, { exact: true }) }).filter({ visible: true }).getByRole("button", { name: "Edit" }).click();
+      await sheet(admin).getByLabel("Wording").fill(body);
+      await sheet(admin).getByRole("button", { name: "Save document" }).click();
+      await expect(toast(admin, "Document saved")).toBeVisible();
+    };
+    try {
+      // A correction that does not ask anyone to sign again.
+      await setWording(`${original}\n\n${correction}`);
+      expect(count(`select count(*) from waiver_template_versions where template_id = '${docId}'`), "wordings kept for the document").toBeGreaterThanOrEqual(2);
+
+      // Owen still sees it as signed, in the wording he signed.
+      await signIn(page, "owen");
+      await go(page, `/me/waivers/${docId}`);
+      await expect(page.getByRole("heading", { name: "The document as you signed it" })).toBeVisible();
+      await expect(page.getByRole("main")).not.toContainText(correction);
+      await expect(page.getByRole("main")).toContainText("This is the wording you signed.");
+
+      // The administrator's record of his signature offers the wording as signed.
+      await go(admin, `/admin/waivers/person/${owen}`);
+      const card = admin.locator("main").getByRole("listitem").filter({ has: admin.getByRole("heading", { name: title, exact: true }) });
+      await expect(card).toContainText("Signed different wording from what is in use today (shown below)");
+      await card.getByText("The wording as signed").click();
+      await expect(card.locator("details")).not.toContainText(correction);
+      await expect(card.locator("details")).toContainText(original.split("\n")[0].slice(0, 60));
+    } finally {
+      await setWording(original);
+      await ctx.close();
+    }
+    // Put back exactly as it was, his signature is again for the wording in use.
+    expect(stored(), "the wording after it is put back").toBe(original);
+    await go(page, `/me/waivers/${docId}`);
+    await expect(page.getByRole("heading", { name: "The document", exact: true })).toBeVisible();
+  });
+});
+
+test.describe("instructing at one event", () => {
+  test("a driver marked as instructing at this event gets the instructor screens and sees the student paired with them", async ({ browser, problems, asEmail }) => {
+    const e = event();
+    // A White driver with no instructor role, whom no earlier test has asked a code for.
+    const who = drivers(`g.key = 'white' and not exists (select 1 from otp_codes o where o.email = u.email and o.created_at > now() - interval '61 minutes')`, "u.first_name desc, u.last_name")[0];
+    expect(who, "a White driver who is not an instructor").toBeTruthy();
+    const student = drivers("g.key = 'green' and r.attends_day1", "u.first_name, u.last_name")[0];
+    expect(student, "a Green driver").toBeTruthy();
+    const was = val(`select instructor_id from instructor_assignments where event_id = '${e.id}' and student_id = '${student.id}'`);
+
+    const { ctx, page } = await office(browser, problems);
+    const setInstructing = async (on: boolean) => {
+      await go(page, `/admin/roster/${who.id}`);
+      await page.getByRole("button", { name: "Edit" }).click();
+      const box = sheet(page).getByRole("checkbox", { name: "Instructing at this event" });
+      if (on) await box.check();
+      else await box.uncheck();
+      await sheet(page).getByRole("button", { name: "Save changes" }).click();
+      await expect(toast(page, /^Saved/)).toBeVisible();
+    };
+    try {
+      await setInstructing(true);
+      expect(val(`select is_instructor from memberships where user_id = '${who.id}'`), "their standing role in the region is unchanged").toBe("f");
+      await go(page, "/admin/instructors");
+      const select = page.getByLabel(`Instructor for ${student.name}`);
+      await select.selectOption((await select.locator("option", { hasText: who.name }).getAttribute("value"))!);
+      await expect(toast(page, /^Paired, and both have been told/)).toBeVisible();
+
+      const theirs = await asEmail(who.email);
+      await theirs.goto("/instructor");
+      await expect(theirs.getByRole("heading", { level: 1, name: "My students" })).toBeVisible();
+      await expect(theirs.getByRole("main").getByRole("link", { name: new RegExp(`^${student.name}`) })).toBeVisible();
+    } finally {
+      // Stop them instructing (which ends the pairing), and give the student their instructor back.
+      await setInstructing(false);
+      if (was) {
+        await go(page, "/admin/instructors");
+        await page.getByLabel(`Instructor for ${student.name}`).selectOption(was);
+        await expect(toast(page, /^Paired, and both have been told/)).toBeVisible();
+      }
+      await ctx.close();
+    }
+  });
+});
+

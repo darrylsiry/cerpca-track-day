@@ -1,8 +1,31 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb, schema as s } from "@/db";
 import type { WaiverSignature, WaiverTemplate } from "@/db/schema";
 import { isCurrent } from "@/lib/clearance";
 import { getRoster, type RosterRow } from "./queries";
+import { sha256 } from "./util";
+
+/** The fingerprint of a document's wording. A signature records the fingerprint of the text that was on screen. */
+export const wordingHash = (body: string) => sha256(body);
+
+/**
+ * Keep a copy of a document's wording, unless that exact wording is kept
+ * already. Called before a wording is replaced, after a new one is saved and
+ * whenever someone signs, so the text behind every signature can be shown.
+ */
+export async function keepWording(t: Pick<WaiverTemplate, "id" | "version" | "title" | "body">): Promise<void> {
+  const db = await getDb();
+  await db.insert(s.waiverWordings).values({ templateId: t.id, version: t.version, bodyHash: wordingHash(t.body), title: t.title, body: t.body }).onConflictDoNothing();
+}
+
+/** The kept wordings behind a set of signatures, keyed by `${templateId}:${bodyHash}`. */
+export async function wordingsFor(sigs: Pick<WaiverSignature, "templateId" | "bodyHash">[]): Promise<Map<string, { title: string; body: string; version: number }>> {
+  const hashes = [...new Set(sigs.map((x) => x.bodyHash).filter((h): h is string => Boolean(h)))];
+  if (!hashes.length) return new Map();
+  const db = await getDb();
+  const rows = await db.select().from(s.waiverWordings).where(inArray(s.waiverWordings.bodyHash, hashes));
+  return new Map(rows.map((r) => [`${r.templateId}:${r.bodyHash}`, { title: r.title, body: r.body, version: r.version }]));
+}
 
 /** Documents drivers are asked to sign, in display order. */
 export async function activeTemplates(orgId: string): Promise<WaiverTemplate[]> {

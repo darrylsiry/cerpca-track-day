@@ -89,7 +89,7 @@ The app is a good fit for Vercel. It needs these pieces around it:
 
 1. **Database**: add Neon Postgres from the Vercel Marketplace (or any Postgres) and set `DATABASE_URL`. Run `npm run db:migrate` against it, and `npm run db:seed` if you want the demo data.
 2. **Cron**: `vercel.json` schedules `/api/cron/reminders` every minute, which requires the Pro plan (Hobby allows one run per day). Set `CRON_SECRET`.
-3. **File storage**: add Vercel Blob and set `BLOB_READ_WRITE_TOKEN` so drivers can upload photos of paper tech forms.
+3. **File storage**: add Vercel Blob and set `BLOB_READ_WRITE_TOKEN` so drivers can upload photos of paper tech forms. Create the store as **private** and set `BLOB_ACCESS=private`. Uploads are only ever opened through the app (`/api/files/…`), which lets in the owner and their region's administrators; a private store means the files cannot be read any other way either.
 4. **Messaging**: set the Resend, Twilio and VAPID variables below to turn on real email, texts and push.
 5. Leave `DEMO_MODE` unset.
 
@@ -102,6 +102,7 @@ The app is a good fit for Vercel. It needs these pieces around it:
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Text messages. |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push. Generate with `npx web-push generate-vapid-keys`. |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob for uploads. |
+| `BLOB_ACCESS` | `private` when the Blob store is a private one (recommended). Unset for a public store. |
 | `DEMO_MODE` | `1` shows sample accounts and the simulated clock. Development and demos only. |
 
 ### The live demo
@@ -110,7 +111,7 @@ The app is deployed at https://cerpca.siryous.app as the Vercel project `cerpca-
 
 - **Demo mode is on.** Anyone with the link can sign in as any sample person, including an administrator, and change the demo data. Email and texts are not connected, so nothing is sent. Before real people or real data go in, connect email, remove `DEMO_MODE` and redeploy.
 - **Database**: Neon Postgres (free plan, US East), added through the Vercel Marketplace and loaded with the demo data.
-- **Uploads**: the Vercel Blob store `cerpca-track-day-uploads`.
+- **Uploads**: the Vercel Blob store `cerpca-track-day-uploads`. It was created as a public store; before real paperwork is uploaded, replace it with a private store and set `BLOB_ACCESS=private`.
 - **Publishing a change**: push to the `main` branch of the private GitHub repository `cerpca-track-day`; Vercel builds and deploys it. Other branches get preview deployments, which have no database or settings configured, so they will not run until those are added for the Preview environment.
 - **Source documents**: `CERPCA content/` and the product brief are git-ignored and stay on this machine. The copies the Track guide serves live in `public/tracks/`.
 - **Schema changes**: run `npm run db:migrate` with `DATABASE_URL` set to the Neon connection string before deploying. Local development never touches the live database.

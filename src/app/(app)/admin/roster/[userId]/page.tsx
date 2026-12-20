@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Lock, Pencil, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -72,6 +72,10 @@ export default screen(async function DriverPage({
   if (!user || !member) notFound();
 
   const eventId = v.event?.id ?? "";
+  const regionEvents = db
+    .select({ id: s.events.id })
+    .from(s.events)
+    .where(eq(s.events.orgId, v.org.id));
   const [
     notes,
     logs,
@@ -94,21 +98,31 @@ export default screen(async function DriverPage({
         ),
       )
       .orderBy(desc(s.driverNotes.createdAt)),
+    // This region's history only: what another region logged about the driver is theirs.
     db
       .select()
       .from(s.sessionLogs)
-      .where(eq(s.sessionLogs.studentId, userId))
+      .where(
+        and(
+          eq(s.sessionLogs.studentId, userId),
+          inArray(s.sessionLogs.eventId, regionEvents),
+        ),
+      )
       .orderBy(desc(s.sessionLogs.createdAt)),
     db
       .select()
       .from(s.promotions)
-      .where(eq(s.promotions.userId, userId))
+      .where(
+        and(eq(s.promotions.userId, userId), eq(s.promotions.orgId, v.org.id)),
+      )
       .orderBy(desc(s.promotions.createdAt)),
     db
       .select({ reg: s.registrations, event: s.events })
       .from(s.registrations)
       .innerJoin(s.events, eq(s.events.id, s.registrations.eventId))
-      .where(eq(s.registrations.userId, userId))
+      .where(
+        and(eq(s.registrations.userId, userId), eq(s.events.orgId, v.org.id)),
+      )
       .orderBy(desc(s.events.startDate)),
     db
       .select()

@@ -8,10 +8,11 @@ import { fullName } from "@/lib/cn";
 import { emptyTechForm, TECH_ITEMS } from "@/lib/tech-form";
 import { dateRange, dayFull, zoned } from "@/lib/time";
 import type { ActionResult } from "@/lib/types";
-import { requireEvent } from "@/server/auth";
-import { notifyUsers, sendEmail } from "@/server/notify";
-import { saveUpload, UPLOAD_TYPES } from "@/server/storage";
-import { adminUserIds, carLabel, getInspection, listShops, MAX_UPLOAD_BYTES, newShopToken, publicOrigin, SHOP_LINK_DAYS } from "@/server/tech";
+import { tooBig } from "@/lib/uploads";
+import { demoMode, requireEvent } from "@/server/auth";
+import { channelStatus, notifyUsers, sendEmail } from "@/server/notify";
+import { deleteUpload, saveUpload, UPLOAD_TYPES } from "@/server/storage";
+import { adminUserIds, carLabel, getInspection, listShops, newShopToken, publicOrigin, SHOP_LINK_DAYS } from "@/server/tech";
 import { asFailure, fail, ok, str } from "@/server/util";
 
 const LOCKED = ["submitted", "approved"];
@@ -129,6 +130,10 @@ export async function inviteShop(_prev: InviteState, fd: FormData): Promise<Invi
       }
     }
 
+    // The link is the shop's signature pad, so the driver never holds it: it is emailed to the shop and
+    // to nobody else. The one exception is a demonstration with no email service at all, where nobody
+    // could ever receive it; the form is then marked, and the tech team sees that the driver had the link.
+    const showLink = !channelStatus().email && demoMode();
     const { token, hash, expires } = newShopToken();
     await db
       .update(s.techInspections)
@@ -144,6 +149,7 @@ export async function inviteShop(_prev: InviteState, fd: FormData): Promise<Invi
         mechanicTokenHash: hash,
         mechanicTokenExpires: expires,
         mechanicInvitedAt: new Date(),
+        shopLinkWithDriver: showLink,
         // A new request voids any earlier sign-off; the checklist values stay so the shop can amend them.
         mechanicSignedAt: null,
         mechanicSignature: null,
@@ -176,9 +182,10 @@ export async function inviteShop(_prev: InviteState, fd: FormData): Promise<Invi
       redactBody: true,
     });
 
+    // A paper form this request replaces is no longer part of the record.
+    await deleteUpload(insp.paperFile);
     refresh();
-    // The driver only gets to see the link when the email could not go out; otherwise it reaches the shop and nobody else.
-    return { ok: true, sentTo: shopEmail, shopName, emailed: delivery === "sent", link: delivery === "sent" ? undefined : link };
+    return { ok: true, sentTo: shopEmail, shopName, emailed: delivery === "sent", link: showLink ? link : undefined };
   } catch (err) {
     const r = asFailure(err);
     return r.ok ? null : { ok: false, error: r.error };
@@ -211,7 +218,8 @@ export async function uploadPaperForm(_prev: ActionResult | null, fd: FormData):
 
     const file = fd.get("file");
     if (!(file instanceof File) || file.size === 0) return fail("Choose a photo or PDF of the completed form.");
-    if (file.size > MAX_UPLOAD_BYTES) return fail(`That file is ${(file.size / 1048576).toFixed(1)} MB. The limit is 6 MB; take the photo at a lower resolution or scan to PDF.`);
+    const big = tooBig(file.size);
+    if (big) return fail(big);
     if (!UPLOAD_TYPES[file.type]) return fail("Upload a photo (JPEG, PNG, WebP or HEIC) or a PDF.");
 
     const inspectionDate = str(fd, "inspectionDate");
@@ -250,6 +258,8 @@ export async function uploadPaperForm(_prev: ActionResult | null, fd: FormData):
         updatedAt: new Date(),
       })
       .where(eq(s.techInspections.id, insp.id));
+    // The upload this one replaces is deleted, not left behind.
+    await deleteUpload(insp.paperFile);
     refresh();
     return ok("Form uploaded. Sign below to submit it");
   } catch (err) {

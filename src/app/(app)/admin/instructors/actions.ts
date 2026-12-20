@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { getDb, schema as s } from "@/db";
 import { fullName } from "@/lib/cn";
@@ -103,18 +103,25 @@ export async function assignInstructor(
     }
     if (instructorId === studentId)
       return fail("A driver cannot instruct themselves.");
-    const [reg] = await db
+    // Both people have to be on this event's roster, so nobody outside it can be paired or alerted.
+    const regs = await db
       .select()
       .from(s.registrations)
       .where(
         and(
           eq(s.registrations.eventId, v.event.id),
-          eq(s.registrations.userId, instructorId),
+          inArray(s.registrations.userId, [instructorId, studentId]),
+          ne(s.registrations.status, "cancelled"),
         ),
-      )
-      .limit(1);
+      );
+    const reg = regs.find((r) => r.userId === instructorId);
+    const studentReg = regs.find((r) => r.userId === studentId);
     if (!reg?.isInstructor)
       return fail("That person is not instructing at this event.");
+    if (!studentReg)
+      return fail("That driver is not on the roster for this event.");
+    if (studentReg.isInstructor)
+      return fail("Instructors are not paired with an instructor.");
     if (current?.instructorId === instructorId) return ok("Already paired");
     if (current)
       await db

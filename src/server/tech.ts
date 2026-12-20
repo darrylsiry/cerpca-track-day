@@ -1,17 +1,16 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { getDb, schema as s } from "@/db";
 import type { EventRow, Organization, Shop, TechInspection } from "@/db/schema";
 import { TECH_ITEMS, techFlags, type TechFlag } from "@/lib/tech-form";
 import { addDays } from "@/lib/time";
 import type { TechFormData } from "@/lib/types";
-import { sha256 } from "./util";
+import { isUniqueViolation, sha256 } from "./util";
 
 /* Reads and rules for tech inspection, shared by the driver flow, the shop page and the admin screens. */
 
 export const SHOP_LINK_DAYS = 21;
-export const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
 
 export async function getInspection(eventId: string, userId: string): Promise<TechInspection | null> {
   const db = await getDb();
@@ -66,6 +65,7 @@ export function flagsFor(insp: TechInspection, event: Pick<EventRow, "startDate"
     window: org.settings.techWindow,
     method: insp.method,
     shopVerified: shopVerified(insp, shops),
+    shopLinkWithDriver: insp.shopLinkWithDriver,
   });
 }
 
@@ -111,17 +111,24 @@ export function sealIntact(insp: TechInspection): boolean | null {
 /** Short code the shop sees on its confirmation screen and the reviewer sees on the form. */
 export const sealCode = (seal: string | null | undefined) => (seal ? seal.slice(0, 12).toUpperCase().replace(/(.{4})(?=.)/g, "$1 ") : "");
 
-/** Next sticker number for the event, continuing whatever sequence is already in use. */
+/**
+ * Next sticker number for the event, continuing whatever sequence is already in
+ * use. Numbers that were issued and later revoked count too, so a number that
+ * has been on a windshield is never given to another car.
+ *
+ * Two people issuing at once can be handed the same number; the unique index on
+ * (event, sticker number) refuses the second, and `issueSticker` asks again.
+ */
 export async function nextStickerNumber(event: Pick<EventRow, "id" | "name" | "startDate">): Promise<string> {
   const db = await getDb();
   const rows = await db
-    .select({ n: s.techInspections.stickerNumber })
+    .select({ n: s.techInspections.stickerNumber, revoked: s.techInspections.revokedStickers })
     .from(s.techInspections)
-    .where(and(eq(s.techInspections.eventId, event.id), isNotNull(s.techInspections.stickerNumber)));
+    .where(eq(s.techInspections.eventId, event.id));
   let prefix = `${(event.name.trim()[0] ?? "T").toUpperCase()}${event.startDate.slice(2, 4)}-`;
   let max = 0;
-  for (const r of rows) {
-    const m = /^(.*?)(\d+)$/.exec(r.n ?? "");
+  for (const used of rows.flatMap((r) => [r.n, ...r.revoked])) {
+    const m = /^(.*?)(\d+)$/.exec(used ?? "");
     if (!m) continue;
     const n = Number(m[2]);
     if (n >= max) {
@@ -130,6 +137,34 @@ export async function nextStickerNumber(event: Pick<EventRow, "id" | "name" | "s
     }
   }
   return `${prefix}${String(max + 1).padStart(3, "0")}`;
+}
+
+/**
+ * Put the event's next sticker number on an inspection, with whatever else is
+ * saved at the same moment. Returns the number, or null when the car already
+ * has a sticker because someone else issued it a moment ago.
+ */
+export async function issueSticker(
+  event: Pick<EventRow, "id" | "name" | "startDate">,
+  inspectionId: string,
+  also: Partial<typeof s.techInspections.$inferInsert>,
+  now: Date,
+): Promise<string | null> {
+  const db = await getDb();
+  for (let attempt = 1; ; attempt++) {
+    const number = await nextStickerNumber(event);
+    try {
+      const [row] = await db
+        .update(s.techInspections)
+        .set({ ...also, stickerIssuedAt: now, stickerNumber: number })
+        .where(and(eq(s.techInspections.id, inspectionId), isNull(s.techInspections.stickerIssuedAt)))
+        .returning({ id: s.techInspections.id });
+      return row ? number : null;
+    } catch (err) {
+      // Another car took that number between the read and the write: read again and take the next one.
+      if (!isUniqueViolation(err) || attempt >= 6) throw err;
+    }
+  }
 }
 
 export async function adminUserIds(orgId: string): Promise<string[]> {
