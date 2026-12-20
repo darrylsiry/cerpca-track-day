@@ -4,30 +4,26 @@
 overwrites this file. Coding agents: fix items top-down by severity and cite the `CR-NNN` ID. The
 auditor marks items resolved when it sees the fix.*
 
-- **Run:** 2026-12-20 12:09
-- **Code version:** `865ef954`
-- **Previous run:** 2026-11-19 18:25
+- **Run:** 2026-12-20 13:13
+- **Code version:** `35c02f29`
+- **Previous run:** 2026-12-20 12:09
 
 ## Summary
 
 | Severity | Open | New this run | Resolved this run |
 |----------|------|--------------|-------------------|
 | Critical | 0 | 0 | 0 |
-| High | 1 | 1 | 1 |
-| Medium | 2 | 2 | 8 |
-| Low | 11 | 2 | 2 |
+| High | 0 | 0 | 1 |
+| Medium | 1 | 1 | 2 |
+| Low | 13 | 2 | 0 |
 | Suggestion | 3 | 0 | 0 |
 
-Since the last run, 11 findings were fixed:
-- Pairing clashes are now worked out from the schedule (`src/lib/pairing.ts`).
-- Multi-row writes run in transactions.
-- Promotion decisions and sticker numbers are atomic.
-- Signed waiver wording is kept.
-- Uploads fit Vercel's request-body limit.
-- Push subscriptions are removed at sign-out.
-- Re-imports apply cancellations.
+The three pairing findings from the last run are fixed:
+- An instructor who is not at the event on a day their student drives is now raised as an `"absent"` clash, which blocks automatic pairing.
+- A re-import keeps "Instructing at this event".
+- Removing or moving a pairing by hand now alerts the people affected.
 
-The most important problem left is also in pairing. The clash rules ignore the days each person attends. "Pair the rest for me" can give a two-day Green driver an instructor who is only there on Saturday, and nothing warns about it. Fix CR-030 next.
+Nothing Critical or High is open. The most important fix now is CR-035: a re-import quietly puts back on the roster someone an administrator removed in the app.
 
 ## Critical
 
@@ -35,59 +31,56 @@ None.
 
 ## High
 
-### CR-030 — Flag and refuse pairings where the instructor is absent on a day the student drives
-- **Status:** New
-- **Where:** `src/lib/pairing.ts:68-70`, `src/app/(app)/admin/instructors/actions.ts:182-196`, `src/app/(app)/admin/instructors/page.tsx:112-124,283-288`, `src/server/pairing-board.ts:24-29`
-- **Problem:** `pairingClashes` keeps only the student sessions that fall on days the instructor attends. The comment there says missing days are "a different problem", but nothing else checks them. So:
-  - `suggestPairings` (which only rejects double bookings) can pair a two-day Green or Blue Instructed driver with a Saturday-only instructor.
-  - The pairing page shows no warning.
-  - On Sunday the student's Now screen still says "Your instructor is X", and X gets no reminders, because the reminder job filters registrations by attendance day.
-
-  A student who must always ride with an instructor has nobody in the car for a whole day.
-- **Evidence:**
-  ```ts
-  // Only days the instructor is there. On the others they are in nobody's car, which is a different problem.
-  const out = new Map(students.map((s) => [s.userId, inOrder(trackSessions(schedule, s).filter((i) => instructor.days.includes(i.day)))]));
-  ```
-  `suggestPairings` filters candidates only on `load < 2 && !clashesIfPaired(...).length`. The seed has no instructor with `only: "sat"/"sun"` (`src/db/seed.ts:82,91` are students), so the demo data hides this.
-- **Fix:** Add a fourth clash kind to `PairingClash`, `"absent"`. Raise it for an every-session student (`required`/`instructed`) who has track sessions on a day the instructor does not attend, listing those sessions. Treat it as a double booking in `isDoubleBooking`, so `suggestPairings` skips that instructor and the page and dropdown warn ("not here Sun: Green 8:30 AM…"). A ride-along or check-in only needs one shared day: raise "absent" for them only when they share no day with the instructor.
-- **Verify:** Make an instructor Saturday-only and leave a both-days Green driver unpaired. "Pair the rest for me" must not choose that instructor. Pairing them by hand must show a warning naming the Sunday sessions. Add the scenario to `uat/tests/sandbox/30-pairing-promotions.spec.ts`.
+None.
 
 ## Medium
 
-### CR-031 — Keep a re-import from undoing "Instructing at this event"
+### CR-035 — Keep a re-import from reinstating a registration cancelled in the app
 - **Status:** New
-- **Where:** `src/app/(app)/admin/roster/actions.ts:680,686-690`, `src/server/pairings.ts:25`
-- **Problem:** On re-import, an existing registration's `isInstructor` is overwritten with `row.isInstructor || member.isInstructor`. The roster's "Instructing at this event" box sets only `registrations.is_instructor`, not the membership flag. So for someone ticked in the app whose export row has no instructor mark, a re-import clears the flag, and `endPairings` is never called. `livePairings` then hides their pairings, and their students become unpaired without the "Do not go on track without one" alert that every other unpairing path sends. This contradicts the import's own rule that changes made in the app win over the file (`importGroup`).
+- **Where:** `src/app/(app)/admin/roster/actions.ts:729-751` (update path), `:545-570` (preview)
+- **Problem:** When an existing registration is updated on import, `status` is overwritten with the file's status. The only exception is a row the file marks as cancelled.
+  - Suppose an administrator removed someone with "Remove from event" (status `cancelled`, pairings ended), and the export still lists them as registered. The next import sets them back to `confirmed`.
+  - They reappear on the roster and in announcement audiences, start getting session reminders, and can be paired again.
+  - The preview lists cancellations and run-group differences, but not reinstatements. This breaks the rule stated a few lines above: "changes made in the app win over the file".
 - **Evidence:**
   ```ts
-  isInstructor: row.isInstructor || Boolean(member?.isInstructor),
-  status: row.status,
+  const values = {
+    runGroupId: group.groupId,
+    ...
+    status: row.status,
   ```
-- **Fix:** When updating an existing registration, keep `reg.isInstructor` unless the file positively marks the person (`isInstructor: reg.isInstructor || row.isInstructor || member?.isInstructor`). If the flag still flips (either way), call `endPairings` after the transaction, the same way `left` is handled, and list the change in the preview.
-- **Verify:** Tick "Instructing at this event" for a White driver, pair a Green student with them, then re-import a file with that driver as plain White. The pairing survives. If you choose to clear the flag instead, the student gets the urgent "no longer your instructor" alert.
-
-### CR-032 — Tell people when an administrator moves or removes a pairing by hand
-- **Status:** New
-- **Where:** `src/app/(app)/admin/instructors/actions.ts:96-103,126-135`
-- **Problem:** Choosing "No instructor" deletes the pairing and alerts nobody. Moving a student from instructor A to instructor B alerts only B and the student, so A keeps expecting them. A Green student who was told "Your instructor is X" is silently unpaired, while every other unpairing path (`endPairings`, `clearInstructorRequest`, `withdrawRideAlong`) sends an alert, and an urgent one when the student needs an instructor.
-- **Evidence:**
-  ```ts
-  if (!instructorId) {
-    if (current) await db.delete(s.instructorAssignments).where(eq(s.instructorAssignments.id, current.id));
-    refresh();
-    return ok("Pairing removed");
-  }
-  ```
-- **Fix:** On removal, notify the old instructor ("X is off your student list") and the student. Make the student's alert urgent when `instructorNeed(...)` is not null, reusing the wording from `endPairings`. On reassignment, also notify `current.instructorId`.
-- **Verify:** Pair Holly with Rosalind, then switch her to Calvin. Rosalind gets an alert. Choose "No instructor": Holly gets an urgent alert and Calvin is told.
+  `reg.status` is never consulted before `tx.update(s.registrations).set(values)`.
+- **Fix:** For an existing `reg` with `status === "cancelled"` and a non-cancelled file row, keep `cancelled` unless the administrator picks "prefer the file" (`preferFile`). List these people in the preview, for example as `reinstatements`, the same way `cancellations` are listed. Consider the same rule for a file that would downgrade `confirmed` to `pending` or `waitlist`.
+- **Verify:** Remove a driver from the event, then re-import an export that lists them as confirmed. They stay cancelled, and the preview names them. Add the scenario to `uat/tests/sandbox/60-safeguards.spec.ts`, next to the existing re-import check.
 
 ## Low
+
+### CR-036 — Don't tell solo ride-along drivers "Do not go on track without one"
+- **Status:** New
+- **Where:** `src/server/pairings.ts:65-77`
+- **Problem:** When an instructor leaves the event or stops instructing, `endPairings` sends the urgent "Do not go on track without one" alert to every student whose `instructorNeed` is not null. That includes solo drivers whose need is only `ride_along` or `check_in`, who may drive alone. The new `tellUnpaired` in `admin/instructors/actions.ts:119` gets this right (it is urgent only for `required`/`instructed`). So the same event produces different wording depending on which path ended the pairing.
+- **Evidence:**
+  ```ts
+  const needs = regs.filter((r) => instructorNeed(r.policy, r.reg) !== null).map((r) => r.reg.userId);
+  ```
+- **Fix:** Split on `need === "required" || need === "instructed"` for the urgent wording. Send ride-along and check-in drivers a non-urgent "your ride-along instructor has left; an administrator may pair you with another". Keep `needInstructor` counting only every-session students.
+- **Verify:** Pair a White driver who asked for a ride-along, then cancel the instructor's registration. The driver's alert is not urgent and does not forbid driving.
+
+### CR-037 — Make the shop's sign-off conditional on the link still being current
+- **Status:** New
+- **Where:** `src/app/tech/[token]/actions.ts:27-37,88-104`
+- **Problem:** The shop's submit reads the inspection by token hash, checks `status === "with_shop"`, and then updates by `id` alone. A driver who cancels the request, uploads a paper form, or re-invites a shop in the meantime has their change overwritten: the form goes back to `shop_signed` with this shop's checklist, under the old token. A double submit also sends the driver two alerts.
+- **Evidence:**
+  ```ts
+  await db.update(s.techInspections).set({ status: "shop_signed", form, ... }).where(eq(s.techInspections.id, insp.id));
+  ```
+- **Fix:** Add `eq(status, "with_shop")`, `eq(mechanicTokenHash, sha256(token))` and `isNull(mechanicSignedAt)` to the update's `where`, use `.returning()`, and report "already signed or withdrawn" when no row comes back. Apply the same conditional update to `signAndSubmit` (`src/app/(app)/me/tech/actions.ts:296-299`).
+- **Verify:** Submit the shop form twice in parallel. One succeeds and the driver gets one alert.
 
 ### CR-014 — Don't lose a reminder when sending fails after the claim
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `src/server/reminders.ts:81-91,125-176`
-- **Problem:** The `reminder_sends` row is still inserted before anything is sent, and nothing is wrapped in try/catch. If the notification delete or `notifyUsers` throws, the window stays claimed and is never retried, and the previous reminder notification has already been deleted.
+- **Problem:** The `reminder_sends` row is still inserted before anything is sent, and nothing is wrapped in try/catch. If the notification delete or `notifyUsers` throws, the window stays claimed and is never retried. The previous reminder notification has already been deleted by then.
 - **Fix:** Wrap the delete and the sends in try/catch. On failure, delete the claim row so the next minute retries.
 - **Verify:** Stub `notifyUsers` to throw once. The next run sends.
 
@@ -101,7 +94,7 @@ None.
 ### CR-016 — Treat pending and waitlisted registrations the same way everywhere
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `src/server/reminders.ts:65` vs `src/server/admin.ts:133`, `src/server/auth.ts:251`, `src/server/queries.ts:91,166`
-- **Problem:** Reminders still go only to `confirmed`. The roster, announcements, change alerts and the driver's own schedule include `pending` and `waitlist`.
+- **Problem:** Reminders still go only to `confirmed` registrations. The roster, announcements, change alerts and the driver's own schedule include `pending` and `waitlist` as well.
 - **Fix:** Define `ACTIVE_STATUSES` once and use it everywhere, or exclude waitlisted drivers from schedule relevance as well.
 
 ### CR-017 — Send day-specific schedule alerts only to people attending that day
@@ -113,7 +106,7 @@ None.
 ### CR-019 — Refuse a solo sign-off for a group that has no solo half
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `src/app/(app)/admin/promotions/actions.ts:186-196`
-- **Problem:** The group target is now validated. `kind === "solo"` is still accepted for any member, including Green ("required") and White ("none"), whose groups have no solo half. That records a meaningless approved sign-off in the driver's history.
+- **Problem:** `kind === "solo"` is still accepted for any member, including Green ("required") and White ("none"), whose groups have no solo half. This records a meaningless approved sign-off in the driver's history.
 - **Fix:** Allow `kind === "solo"` only when `canSignOffSolo(policy of member.runGroupId, { solo: member.soloApproved })`.
 
 ### CR-020 — Validate schedule item `kind` and `audience`
@@ -124,15 +117,15 @@ None.
 
 ### CR-027 — Keep demo data from reaching real email and SMS providers
 - **Status:** Open (first seen 2026-11-19)
-- **Where:** `src/server/notify.ts:49,92`, `src/db/seed.ts:421,430`
-- **Problem:** Sending still depends only on provider keys, never on `DEMO_MODE`. Every third seeded person has `notifySms: true` with a 555-01xx number.
+- **Where:** `src/server/notify.ts:49,92`, `src/db/seed.ts`
+- **Problem:** Whether a message is really sent still depends only on the provider keys, never on `DEMO_MODE`. Seeded people include `notifySms: true` with 555-01xx numbers.
 - **Fix:** In `sendEmail` and `sendSms`, record "simulated" when `demoMode()` is on (unless an explicit override is set), or skip reserved destinations.
 - **Verify:** With `DEMO_MODE=1` and fake keys, an announcement logs "simulated" and makes no fetch.
 
 ### CR-028 — Handle schedule items on days dropped when an event is shortened
 - **Status:** Open (first seen 2026-11-19)
-- **Where:** `src/app/(app)/admin/events/actions.ts:35-38,62-79`
-- **Problem:** `movedFromDay` now moves with the dates (that half is fixed). Shortening an event, for example from two days to one, still leaves the dropped day's items stored outside `eventDays`. They can't be edited from the day tabs, and `saveItem` rejects their day.
+- **Where:** `src/app/(app)/admin/events/actions.ts:53-82`
+- **Problem:** Shortening an event, for example from two days to one, still leaves the dropped day's items stored outside `eventDays`. They cannot be edited from the day tabs, and `saveItem` rejects their day.
 - **Fix:** Refuse a shorter range while items exist on the dropped days, or delete them with an explicit confirmation.
 - **Verify:** Shorten a two-day event with Sunday items. The save is refused, or the items are removed after confirming.
 
@@ -144,17 +137,17 @@ None.
 - **Verify:** Call it on a draft. The status stays `draft`.
 
 ### CR-033 — Apply "takes effect now" promotions to the right event
-- **Status:** New
+- **Status:** Open (first seen 2026-12-20)
 - **Where:** `src/app/(app)/admin/promotions/actions.ts:34-46,113-114,197,211-215`
-- **Problem:** `applyPromotion` writes the registration for `v.event`, which is the administrator's event in focus. That can be a past event they switched to under Events. Approving with "apply now" while looking at last month's event rewrites that event's history (run group or solo) and leaves this weekend unchanged, but the driver is still told "This takes effect now."
-- **Fix:** Apply to the current (default) event, not the event in focus. Or refuse "apply now" when `v.viewingOtherEvent` is set or the event is `completed`. Also say so when the driver has no registration to update.
-- **Verify:** Switch to a past event, approve a pending recommendation with "apply now", and confirm the past registration is unchanged.
+- **Problem:** `applyPromotion` still writes the registration for `v.event`, which is the event the administrator has in focus. That can be a past event. Approving "apply now" while viewing it rewrites that event's history and leaves this weekend unchanged, yet the driver is told "This takes effect now."
+- **Fix:** Apply to the current (default) event, or refuse "apply now" when `v.viewingOtherEvent` is set or the event is `completed`. Also say so when the driver has no registration to update.
+- **Verify:** Switch to a past event and approve with "apply now". The past registration is unchanged.
 
 ### CR-034 — Alert people when a published session is deleted
-- **Status:** New
+- **Status:** Open (first seen 2026-12-20)
 - **Where:** `src/app/(app)/admin/schedule/actions.ts:274-292`
-- **Problem:** `deleteItem` removes a session with no alert, while cancelling one always alerts the people in it. A session deleted during the day disappears from drivers' screens, and its reminders stop, without a word to them.
-- **Fix:** Before deleting an item from a published event, read it and send the same "Cancelled: …" announcement through `audienceOf` and `announceChange`. Or allow deletion only for draft events and point administrators to Cancel otherwise.
+- **Problem:** `deleteItem` still removes a session silently, while cancelling one always alerts the people in it.
+- **Fix:** Before deleting an item from a published event, read it and send the "Cancelled: …" announcement through `audienceOf` and `announceChange`. Or allow deletion only for draft events.
 - **Verify:** Delete a future session on the published demo event. Its drivers get an alert.
 
 ## Suggestions
@@ -162,57 +155,56 @@ None.
 ### CR-021 — Prune tables that grow every minute
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `src/server/notify.ts`, `src/server/reminders.ts`, `src/db/schema.ts`
-- **Problem:** `message_log`, `notifications`, `reminder_sends` and expired `sessions` are still never pruned. Only `otp_codes` and `rate_limits` are.
+- **Problem:** `message_log`, `notifications`, `reminder_sends` and expired `sessions` are still never pruned. Only `otp_codes` (`auth.ts:117`) and `rate_limits` (`rate-limit.ts:27`) are.
 - **Fix:** Add a daily cleanup, either on the cron's first call after midnight or as its own cron entry.
 
 ### CR-022 — Remove duplicated helpers and small drift
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/server/tech.ts:170-177` vs `src/server/admin.ts:169-178`; `src/instrumentation.ts:18`; `package.json:9`; `src/db/index.ts:56`
+- **Where:** `src/server/tech.ts:170` vs `src/server/admin.ts:169`; `src/instrumentation.ts:19`; `package.json:9`; `src/db/index.ts:56`
 - **Problem:**
   - `adminUserIds` is still defined twice.
   - The dev timer runs every 30 s, but the README says once a minute.
-  - The `lint` script covers only `src`, while the runner lints `src scripts`.
+  - The `lint` script is `eslint src`, while the runner lints `src scripts`.
   - `PGLITE_DIR` is not documented in `.env.example` or the README.
 - **Fix:** Keep one `adminUserIds`. Align the interval or the README. Set `"lint": "eslint src scripts"`. Document `PGLITE_DIR`.
 
 ### CR-023 — Cover the remaining risky paths in UAT
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `uat/tests/sandbox/*`
-- **Problem:** Coverage has improved: there are now tests for combined-session clashes, cancelled import rows, a roster-ticked instructor opening My students, and the cron job. Still missing:
-  - A part-day instructor (CR-030).
-  - A re-import keeping the instructor flag (CR-031).
-  - Reassigning or removing a pairing by hand (CR-032).
+- **Problem:** Coverage improved again. There are now tests for the part-day instructor (`60-safeguards.spec.ts:613-684,1116`), the re-import keeping the instructor flag (`:1024`) and the alerts when a pairing is removed or moved (`30-pairing-promotions.spec.ts:293,328`). Still missing:
+  - A re-import of a driver cancelled in the app (CR-035).
+  - An instructor leaving while paired with a ride-along driver (CR-036).
 
-  `expect.soft` still appears 13 times (in specs 20, 30, 40 and 50).
+  `expect.soft` still appears 13 times (specs 20: 2, 30: 6, 40: 3, 50: 2).
 - **Fix:** Add those scenarios, and turn the soft assertions on pairing and clearance into hard ones.
 
 ## Resolved since last run
-- **CR-024 — Detect pairing clashes from the schedule, not from run-group ids** — resolved: `src/lib/pairing.ts` (`pairingClashes`, `clashesIfPaired`) compares session overlaps. It is used by `suggestPairings`, the page warning and the dropdown, and the clash names the session.
-- **CR-025 — Give event instructors the instructor role** — resolved: `getViewer` sets `isInstructor` from the membership or `registration.isInstructor` (`src/server/auth.ts:263`).
-- **CR-007 — Apply cancellations from the registration export** — resolved: cancelled rows now cancel the matching registration, the preview lists them, and `endPairings` runs after the import.
-- **CR-008 — Make multi-row schedule, event and import writes atomic** — resolved: shift (with `FOR UPDATE`), copy, event date move and import each run in `db.transaction`, and a date move calls `bumpSchedule`.
-- **CR-009 — Decide a promotion with a conditional update** — resolved: the decision is claimed with `where status = 'proposed' returning id`.
-- **CR-010 — Make sticker numbers unique and never reused** — resolved: unique index `tech_event_sticker`, a retry on unique violation in `issueSticker`, and `revoked_stickers` kept and counted (migration 0004).
-- **CR-011 — Keep upload sizes under Vercel's request-body limit** — resolved: `MAX_UPLOAD_BYTES` is 4 MB, `bodySizeLimit` is `4.5mb`, and sketch and signature are capped at 2.5M and 1M characters.
-- **CR-012 — Remove the device's push subscription on sign-out** — resolved: `SignOutButton` sends `DELETE /api/push/subscribe` and unsubscribes before `signOut`.
-- **CR-013 — Keep the exact wording each driver signed** — resolved: `waiver_template_versions` with `keepWording`. The posted `bodyHash` must match the current wording.
-- **CR-018 — Scope the delivery log to the region** — resolved: `deliveryLog(orgId)` in `src/server/admin.ts` is used by the announcements page.
-- **CR-026 — Check both people's registrations before pairing** — resolved: `assignInstructor` requires non-cancelled registrations for both people, and refuses a student who is instructing.
+- **CR-030 — Flag and refuse pairings where the instructor is absent on a day the student drives** — resolved: `pairingClashes` raises an `"absent"` clash (every-session students: any missed driving day; ride-along and check-in: no shared day). `isDoubleBooking` counts it, so `suggestPairings` skips the instructor, and `clashText`/`clashShort` warn ("not here Sun").
+- **CR-031 — Keep a re-import from undoing "Instructing at this event"** — resolved: the import now sets `isInstructor: reg?.isInstructor || row.isInstructor || member?.isInstructor`, so the file can only turn it on, and people it newly marks as instructing have their student pairings ended.
+- **CR-032 — Tell people when an administrator moves or removes a pairing by hand** — resolved: `tellUnpaired` alerts the old instructor on removal and on reassignment. On removal it also alerts the student, urgently when they need an instructor.
 
 ## Coverage notes
-- `checks/typecheck.txt` and `checks/lint.txt` each contain only `exit code 0`: 0 type errors and 0 lint findings. `checks/tests.txt` says there is no unit-test suite; the UAT harness under `uat/` is run by another process.
-- **Read in full:**
-  - All of `src/server/**` except the second half of `roster-import.ts`, which was searched for status and instructor parsing.
-  - `src/lib/{instruction,clearance,time,schedule,pairing,uploads}.ts`, `src/db/{schema,index}.ts`, `src/proxy.ts`, `src/instrumentation.ts`.
-  - Every Server Action file under `src/app/**`, and the route handlers `api/live`, `api/cron/reminders`, `api/files`, `api/push/subscribe` and `admin/roster/export`.
-  - Migrations `0001`–`0004` and the journal, `scripts/db-*.ts`, `public/sw.js`, `components/{clock,sign-out-button}.tsx`.
-  - `next.config.ts`, `vercel.json`, `.env.example`, `package.json`.
+- **Checks:** `checks/typecheck.txt` and `checks/lint.txt` each contain only `exit code 0`, meaning 0 type errors and 0 lint findings. `checks/tests.txt` says there is no unit-test suite; the UAT harness is run by another process.
+- **This was a short follow-up.** The previous run was an hour earlier, on code version `865ef954`. There is no git history in the snapshot, so I could not diff the two versions. I re-checked every previous finding against the current source.
+- **Read in full this run:**
+  - `src/lib/{pairing,schedule,instruction,clearance}.ts`
+  - `src/server/{pairing-board,pairings,reminders,notify,queries,clearance}.ts`
+  - `src/app/api/cron/reminders/route.ts`, `src/instrumentation.ts`
+  - The Server Action files for instructor pairing, schedule, promotions, driver profile, driver tech and the shop link (`src/app/tech/[token]/actions.ts`)
+  - `.env.example`, `README.md`, `PROJECT_NOTES.md`
 - **Partly read:**
-  - The home, now-panel, schedule, instructor student, pairing, grid and `/me/tech` pages and the admin overview, in the sections that compute status, relevance, authorization or times.
-  - `src/db/seed.ts`: searched for attendance, contact data and statuses.
-  - `drizzle/0000`: index list only. The snapshots were not diffed against `schema.ts`.
-  - The UAT specs: searched for the scenarios above, not read line by line.
-- **Not reviewed:** presentational components (`ui.tsx`, sketch and signature pads, track map, incident form and print layouts, track guide pages, `globals.css`), `src/content/*`, and the review and UAT tooling under `scripts/review*`, `scripts/uat.sh` and `uat/*.sh`.
-- **Guard refusals:** the review guard refused one batched `cat` that included the config files, and one command that used a relative path to `public/`. I read those files with the file reader or an absolute-root `cd` instead. `tsconfig.json`, `eslint.config.mjs`, `drizzle.config.ts`, `.gitignore` and `.vercelignore` were not opened this run.
-- I did not open or look for any other reviewer's report.
-- Nothing was executed. CR-030, CR-031 and CR-032 were reasoned from the code and the seed data, not reproduced.
+  - Roster actions: the import commit path and the edit/remove paths.
+  - Event actions: `saveEvent`.
+  - Incident send actions.
+  - Admin tech actions: review and shop link.
+  - `src/server/tech.ts`: the first 80 lines.
+  - `src/server/roster-import.ts`: status parsing.
+  - UAT specs: searched for the scenarios named above.
+- **Not re-read this run:**
+  - Most pages and presentational components.
+  - `src/db/seed.ts` and `drizzle/*`. The snapshots were not diffed against `schema.ts`.
+  - The remaining server modules (`auth`, `admin`, `waivers`, `incidents`, `storage`, `members`, `profile`) and the waiver, announcement, settings and incident-form actions.
+  - The review and UAT tooling.
+
+  Earlier runs covered these areas. This run could not confirm whether they changed.
+- **Guard and independence:** the guard refused nothing. I did not open or look for any other reviewer's report. Nothing was executed. CR-035, CR-036 and CR-037 come from reading the code, not from reproducing them.

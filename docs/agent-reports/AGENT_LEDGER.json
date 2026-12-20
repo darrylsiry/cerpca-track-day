@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-20T17:15:15.536Z",
+  "updatedAt": "2026-12-20T18:17:50.971Z",
   "runs": [
     {
       "agent": "ux",
@@ -81,6 +81,22 @@
       "commit": "865ef954",
       "open": 17,
       "closed": 11
+    },
+    {
+      "agent": "code",
+      "run": "2026-12-20 13:13",
+      "runAt": "2026-12-20T18:13:00.000Z",
+      "commit": "35c02f29",
+      "open": 17,
+      "closed": 3
+    },
+    {
+      "agent": "security",
+      "run": "2026-12-20 13:13",
+      "runAt": "2026-12-20T18:13:00.000Z",
+      "commit": "35c02f29",
+      "open": 8,
+      "closed": 1
     }
   ],
   "items": {
@@ -275,7 +291,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -289,7 +305,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -303,7 +319,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -317,7 +333,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -345,7 +361,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -359,7 +375,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -373,7 +389,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -387,7 +403,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -401,7 +417,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -457,7 +473,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -471,7 +487,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -485,7 +501,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -496,12 +512,12 @@
       "agent": "code",
       "title": "Flag and refuse pairings where the instructor is absent on a day the student drives",
       "severity": "High",
-      "status": "open",
-      "statusText": "New",
+      "status": "resolved",
+      "statusText": "Resolved",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
-      "closedAt": null,
-      "closedNote": "",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": "2026-12-20T18:13:00.000Z",
+      "closedNote": "resolved: `pairingClashes` raises an `\"absent\"` clash (every-session students: any missed driving day; ride-along and check-in: no shared day). `isDoubleBooking` counts it, so `suggestPairings` skips the instructor, and `clashText`/`clashShort` warn (\"not here Sun\").",
       "commits": []
     },
     "CR-031": {
@@ -510,12 +526,12 @@
       "agent": "code",
       "title": "Keep a re-import from undoing \"Instructing at this event\"",
       "severity": "Medium",
-      "status": "open",
-      "statusText": "New",
+      "status": "resolved",
+      "statusText": "Resolved",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
-      "closedAt": null,
-      "closedNote": "",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": "2026-12-20T18:13:00.000Z",
+      "closedNote": "resolved: the import now sets `isInstructor: reg?.isInstructor || row.isInstructor || member?.isInstructor`, so the file can only turn it on, and people it newly marks as instructing have their student pairings ended.",
       "commits": []
     },
     "CR-032": {
@@ -524,12 +540,12 @@
       "agent": "code",
       "title": "Tell people when an administrator moves or removes a pairing by hand",
       "severity": "Medium",
-      "status": "open",
-      "statusText": "New",
+      "status": "resolved",
+      "statusText": "Resolved",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
-      "closedAt": null,
-      "closedNote": "",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": "2026-12-20T18:13:00.000Z",
+      "closedNote": "resolved: `tellUnpaired` alerts the old instructor on removal and on reassignment. On removal it also alerts the student, urgently when they need an instructor.",
       "commits": []
     },
     "CR-033": {
@@ -539,9 +555,9 @@
       "title": "Apply \"takes effect now\" promotions to the right event",
       "severity": "Low",
       "status": "open",
-      "statusText": "New",
+      "statusText": "Open",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -553,9 +569,51 @@
       "title": "Alert people when a published session is deleted",
       "severity": "Low",
       "status": "open",
+      "statusText": "Open",
+      "firstSeen": "2026-12-20",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": null,
+      "closedNote": "",
+      "commits": []
+    },
+    "CR-035": {
+      "key": "CR-035",
+      "id": "CR-035",
+      "agent": "code",
+      "title": "Keep a re-import from reinstating a registration cancelled in the app",
+      "severity": "Medium",
+      "status": "open",
       "statusText": "New",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": null,
+      "closedNote": "",
+      "commits": []
+    },
+    "CR-036": {
+      "key": "CR-036",
+      "id": "CR-036",
+      "agent": "code",
+      "title": "Don't tell solo ride-along drivers \"Do not go on track without one\"",
+      "severity": "Low",
+      "status": "open",
+      "statusText": "New",
+      "firstSeen": "2026-12-20",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": null,
+      "closedNote": "",
+      "commits": []
+    },
+    "CR-037": {
+      "key": "CR-037",
+      "id": "CR-037",
+      "agent": "code",
+      "title": "Make the shop's sign-off conditional on the link still being current",
+      "severity": "Low",
+      "status": "open",
+      "statusText": "New",
+      "firstSeen": "2026-12-20",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -625,7 +683,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -639,7 +697,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -653,7 +711,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -667,7 +725,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -681,7 +739,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -695,7 +753,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -723,7 +781,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -751,7 +809,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -762,12 +820,12 @@
       "agent": "security",
       "title": "Stop administrators from enrolling, and reading, another region's members by email address",
       "severity": "Medium",
-      "status": "open",
-      "statusText": "New",
+      "status": "resolved",
+      "statusText": "Resolved",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T17:09:00.000Z",
-      "closedAt": null,
-      "closedNote": "",
+      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "closedAt": "2026-12-20T18:13:00.000Z",
+      "closedNote": "resolved:",
       "commits": []
     },
     "UX-001": {
