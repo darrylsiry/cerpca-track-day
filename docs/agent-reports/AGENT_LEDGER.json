@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-20T18:17:50.971Z",
+  "updatedAt": "2026-12-21T14:50:12.789Z",
   "runs": [
     {
       "agent": "ux",
@@ -96,6 +96,14 @@
       "runAt": "2026-12-20T18:13:00.000Z",
       "commit": "35c02f29",
       "open": 8,
+      "closed": 1
+    },
+    {
+      "agent": "code",
+      "run": "2026-12-21 09:45",
+      "runAt": "2026-12-21T14:45:00.000Z",
+      "commit": "c7a61ef4",
+      "open": 18,
       "closed": 1
     }
   ],
@@ -291,7 +299,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -305,7 +313,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -319,7 +327,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -333,7 +341,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -361,7 +369,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -375,7 +383,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -389,7 +397,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -403,7 +411,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -417,7 +425,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-16",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -473,7 +481,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -487,7 +495,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -501,7 +509,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-11-19",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -557,7 +565,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -571,7 +579,7 @@
       "status": "open",
       "statusText": "Open",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -582,12 +590,12 @@
       "agent": "code",
       "title": "Keep a re-import from reinstating a registration cancelled in the app",
       "severity": "Medium",
-      "status": "open",
-      "statusText": "New",
+      "status": "resolved",
+      "statusText": "Resolved",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
-      "closedAt": null,
-      "closedNote": "",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
+      "closedAt": "2026-12-21T14:45:00.000Z",
+      "closedNote": "resolved: `importRoster` skips any row whose registration is cancelled here unless the \"reinstate\" box is ticked (`roster/actions.ts:749-753`). The preview lists these people as `reinstatements` (`cancelledHere`, `:95-105`), the done step reports `keptOut`, and UAT covers it (`60-safeguards.spec.ts:879-930`).",
       "commits": []
     },
     "CR-036": {
@@ -597,9 +605,9 @@
       "title": "Don't tell solo ride-along drivers \"Do not go on track without one\"",
       "severity": "Low",
       "status": "open",
-      "statusText": "New",
+      "statusText": "Open",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
@@ -611,9 +619,37 @@
       "title": "Make the shop's sign-off conditional on the link still being current",
       "severity": "Low",
       "status": "open",
-      "statusText": "New",
+      "statusText": "Open",
       "firstSeen": "2026-12-20",
-      "lastSeen": "2026-12-20T18:13:00.000Z",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
+      "closedAt": null,
+      "closedNote": "",
+      "commits": []
+    },
+    "CR-038": {
+      "key": "CR-038",
+      "id": "CR-038",
+      "agent": "code",
+      "title": "Keep draft events away from drivers",
+      "severity": "Medium",
+      "status": "open",
+      "statusText": "New",
+      "firstSeen": "2026-12-21",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
+      "closedAt": null,
+      "closedNote": "",
+      "commits": []
+    },
+    "CR-039": {
+      "key": "CR-039",
+      "id": "CR-039",
+      "agent": "code",
+      "title": "Leave cancelled registrations out of the checked-in count on Now",
+      "severity": "Low",
+      "status": "open",
+      "statusText": "New",
+      "firstSeen": "2026-12-21",
+      "lastSeen": "2026-12-21T14:45:00.000Z",
       "closedAt": null,
       "closedNote": "",
       "commits": []
