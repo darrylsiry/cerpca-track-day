@@ -20,13 +20,20 @@ export function Composer({
   groups,
   counts,
   channels,
+  event,
+  otherEvent,
 }: {
   groups: GroupLite[];
   counts: Counts;
   channels: { email: boolean; sms: boolean; push: boolean };
+  /** The event whose roster this goes to. */
+  event: { id: string; name: string };
+  /** The administrator has switched away from the current event, so the roster is not the obvious one. */
+  otherEvent: boolean;
 }) {
   const [audience, setAudience] = useState("all");
   const [picked, setPicked] = useState<string[]>([]);
+  const [confirmed, setConfirmed] = useState(false);
   const [key, setKey] = useState(0);
   const recipients =
     audience === "groups"
@@ -55,18 +62,20 @@ export function Composer({
         onSuccess={() => {
           setPicked([]);
           setAudience("all");
+          setConfirmed(false);
           setKey((k) => k + 1);
         }}
         onSubmit={(e) => {
           if (
             !window.confirm(
-              `Send this to ${plural(recipients, "person", "people")}?`,
+              `Send this to ${plural(recipients, "person", "people")} at ${event.name}?`,
             )
           )
             e.preventDefault();
         }}
         className="space-y-4"
       >
+        <input type="hidden" name="eventId" value={event.id} />
         <fieldset>
           <legend className="mb-1.5 text-sm font-semibold">
             Who it is for
@@ -190,14 +199,31 @@ export function Composer({
           person&apos;s Now screen until they tap &quot;Got it&quot;.
         </CheckRow>
 
-        <SubmitButton
-          className="w-full sm:w-auto"
-          pendingLabel="Sending…"
-          disabled={!recipients}
-        >
-          <Send className="size-4" /> Send to{" "}
-          {plural(recipients, "person", "people")}
-        </SubmitButton>
+        {otherEvent ? (
+          <CheckRow
+            name="otherEvent"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="rounded-[10px] bg-warn-soft px-3 py-2.5"
+          >
+            <strong>{event.name} is not the current event.</strong> Send this
+            to its roster anyway.
+          </CheckRow>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <SubmitButton
+            className="w-full sm:w-auto"
+            pendingLabel="Sending…"
+            disabled={!recipients || (otherEvent && !confirmed)}
+          >
+            <Send className="size-4" /> Send to{" "}
+            {plural(recipients, "person", "people")}
+          </SubmitButton>
+          <p className="text-[13px] text-ink-2">
+            Goes to the roster of <strong>{event.name}</strong>.
+          </p>
+        </div>
       </ActionForm>
     </Card>
   );

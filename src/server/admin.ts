@@ -113,8 +113,32 @@ export async function getRosterView(
   return { rows, waiversTotal: waivers.total };
 }
 
-/** Resolve an announcement audience to the people registered for an event. */
 /**
+ * Why nothing can be announced to this event's roster, or null when it can.
+ * A draft is the administrators' alone until it is published, and a finished
+ * event's roster is history. An administrator can have either in focus without
+ * meaning to (creating an event puts it in focus), and a message typed then
+ * would reach next season's or last season's roster and not the drivers at the
+ * track. The schedule editor holds its alerts back by the same rule.
+ */
+export function announcementsOff(event: {
+  name: string;
+  status: string;
+}): { title: string; body: string } | null {
+  if (event.status === "published") return null;
+  return event.status === "draft"
+    ? {
+        title: `${event.name} is still a draft`,
+        body: "Nobody on its roster can see it yet, so nothing can be announced to them. Publish the event first.",
+      }
+    : {
+        title: `${event.name} is finished`,
+        body: "Announcements to its roster are closed. To message the people who came, set the event back to Published.",
+      };
+}
+
+/**
+ * Resolve an announcement audience to the people registered for an event.
  * `dayIndex` (0 for the event's first day, 1 for its second) limits the answer
  * to people who attend that day. A change to Saturday's schedule is no business
  * of someone who is only coming on Sunday, and the session reminders already

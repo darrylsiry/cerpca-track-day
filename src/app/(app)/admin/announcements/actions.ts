@@ -8,7 +8,7 @@ import type {
   AudienceKind,
   Channel,
 } from "@/lib/types";
-import { audienceUserIds } from "@/server/admin";
+import { announcementsOff, audienceUserIds } from "@/server/admin";
 import { requireEvent } from "@/server/auth";
 import { notifyUsers } from "@/server/notify";
 import { asFailure, bool, fail, ok, str, strs } from "@/server/util";
@@ -27,6 +27,18 @@ export async function sendAnnouncement(
 ): Promise<ActionResult> {
   try {
     const v = await requireEvent("admin");
+    // The roster this goes to is the one of the event in focus, so the event has to be one whose
+    // people can see it, and the one the page showed when the message was written.
+    const off = announcementsOff(v.event);
+    if (off) return fail(`${off.title}. ${off.body}`);
+    if (str(fd, "eventId") !== v.event.id)
+      return fail(
+        "This page was showing another event's roster. Reload it, check who the message is for, then send.",
+      );
+    if (v.viewingOtherEvent && !bool(fd, "otherEvent"))
+      return fail(
+        `${v.event.name} is not the current event. Tick the box above the Send button to confirm the message is for its roster.`,
+      );
     const title = str(fd, "title");
     const body = str(fd, "body");
     if (title.length < 3) return fail("Give the announcement a short title.");

@@ -18,7 +18,7 @@ import type {
   AnnouncementAudience,
   GroupPart,
 } from "@/lib/types";
-import { audienceUserIds, bumpSchedule } from "@/server/admin";
+import { announcementsOff, audienceUserIds, bumpSchedule } from "@/server/admin";
 import { requireEvent, type Viewer } from "@/server/auth";
 import { notifyUsers } from "@/server/notify";
 import { eventDays } from "@/server/queries";
@@ -71,7 +71,7 @@ function movedFromFor(
  * visible to drivers, and a finished event's schedule is history: an alert
  * about either would be about something the person cannot see or act on.
  */
-const announces = (v: EventViewer) => v.event.status === "published";
+const announces = (v: EventViewer) => !announcementsOff(v.event);
 
 /** What a schedule item can be, and who it can be for. */
 const KINDS = ["track", "classroom", "meeting", "break", "other"];

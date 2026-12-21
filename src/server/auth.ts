@@ -229,6 +229,44 @@ export async function defaultEvent(org: Pick<Organization, "id" | "timezone">, i
   return latest ?? null;
 }
 
+/**
+ * The region a person acts in. Someone can belong to more than one, and every
+ * screen and endpoint has to agree on which, or one part of the app follows a
+ * schedule the rest is not showing. It is the region they joined first.
+ */
+export async function primaryMembership(userId: string): Promise<{ membership: Membership; org: Organization } | null> {
+  const db = await getDb();
+  const [m] = await db
+    .select({ membership: s.memberships, org: s.organizations })
+    .from(s.memberships)
+    .innerJoin(s.organizations, eq(s.organizations.id, s.memberships.orgId))
+    .where(eq(s.memberships.userId, userId))
+    .orderBy(asc(s.memberships.createdAt), asc(s.memberships.orgId))
+    .limit(1);
+  return m ?? null;
+}
+
+/**
+ * The event in focus: the default one, or the one an administrator has switched
+ * to (`chosen`, from their cookie). `defaultId` is the default event's id, for
+ * telling the two apart.
+ */
+export async function eventInFocus(
+  org: Pick<Organization, "id" | "timezone">,
+  isAdmin: boolean,
+  nowMs: number,
+  chosen: string | undefined,
+): Promise<{ event: EventRow | null; defaultId: string | null }> {
+  let event = await defaultEvent(org, isAdmin, nowMs);
+  const defaultId = event?.id ?? null;
+  if (chosen && isAdmin && chosen !== defaultId) {
+    const db = await getDb();
+    const [other] = await db.select().from(s.events).where(and(eq(s.events.id, chosen), eq(s.events.orgId, org.id))).limit(1);
+    if (other) event = other;
+  }
+  return { event, defaultId };
+}
+
 /* ───────────── The viewer: who is looking, at which event, in what role ───────────── */
 
 export type Viewer = {
@@ -258,13 +296,7 @@ export const getViewer = cache(async (): Promise<Viewer> => {
   const db = await getDb();
   const jar = await cookies();
 
-  const [m] = await db
-    .select({ membership: s.memberships, org: s.organizations })
-    .from(s.memberships)
-    .innerJoin(s.organizations, eq(s.organizations.id, s.memberships.orgId))
-    .where(eq(s.memberships.userId, user.id))
-    .orderBy(asc(s.memberships.createdAt))
-    .limit(1);
+  const m = await primaryMembership(user.id);
   if (!m) redirect("/login?error=no-region");
   const { membership, org } = m;
 
@@ -273,13 +305,7 @@ export const getViewer = cache(async (): Promise<Viewer> => {
 
   const groups = await db.select().from(s.runGroups).where(eq(s.runGroups.orgId, org.id)).orderBy(asc(s.runGroups.sortOrder));
 
-  let event = await defaultEvent(org, membership.isAdmin, nowMs);
-  const defaultEventId = event?.id ?? null;
-  const chosen = jar.get(EVENT_COOKIE)?.value;
-  if (chosen && membership.isAdmin && chosen !== defaultEventId) {
-    const [other] = await db.select().from(s.events).where(and(eq(s.events.id, chosen), eq(s.events.orgId, org.id))).limit(1);
-    if (other) event = other;
-  }
+  const { event, defaultId: defaultEventId } = await eventInFocus(org, membership.isAdmin, nowMs, jar.get(EVENT_COOKIE)?.value);
 
   let track: Track | null = null;
   let registration: Registration | null = null;

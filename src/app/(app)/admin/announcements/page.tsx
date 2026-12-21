@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { screen } from "@/components/shell/skeleton";
 import {
   Card,
@@ -15,7 +16,12 @@ import { getDb, schema as s } from "@/db";
 import { fullName, plural } from "@/lib/cn";
 import { partName } from "@/lib/schedule";
 import { dateTime, relativeTime } from "@/lib/time";
-import { deliveryLog, getRosterView, usersByIds } from "@/server/admin";
+import {
+  announcementsOff,
+  deliveryLog,
+  getRosterView,
+  usersByIds,
+} from "@/server/admin";
 import { requireAdmin } from "@/server/auth";
 import { livePairings } from "@/server/pairings";
 import { channelStatus } from "@/server/notify";
@@ -176,6 +182,7 @@ export default screen(async function AnnouncementsPage({
   const authors = await usersByIds(
     history.map((h) => h.authorId ?? "").filter(Boolean),
   );
+  const off = announcementsOff(v.event);
   const byGroup: Record<string, number> = {};
   for (const r of rows) byGroup[r.groupId] = (byGroup[r.groupId] ?? 0) + 1;
   const groupById = new Map(v.groups.map((g) => [g.id, g]));
@@ -197,7 +204,7 @@ export default screen(async function AnnouncementsPage({
         lede={`Reach everyone at ${v.event.name}, or just the people who need to know.`}
       />
       {tabs}
-      {!status.email || !status.sms ? (
+      {!off && (!status.email || !status.sms) ? (
         <Notice tone="info" className="mb-4">
           {!status.email && !status.sms
             ? "Email and text messages are"
@@ -211,17 +218,33 @@ export default screen(async function AnnouncementsPage({
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <section className="min-w-0">
           <SectionTitle>New announcement</SectionTitle>
-          <Composer
-            groups={v.groups.map(groupLite)}
-            counts={{
-              all: rows.length,
-              instructors: rows.filter((r) => r.isInstructor).length,
-              students: assigned.length,
-              admins: admins.length,
-              byGroup,
-            }}
-            channels={status}
-          />
+          {off ? (
+            <Notice tone="warn" title={off.title}>
+              <p>{off.body}</p>
+              <p className="mt-2">
+                <Link
+                  href="/admin/events"
+                  className="font-semibold underline underline-offset-4"
+                >
+                  Open Events and history
+                </Link>
+              </p>
+            </Notice>
+          ) : (
+            <Composer
+              groups={v.groups.map(groupLite)}
+              counts={{
+                all: rows.length,
+                instructors: rows.filter((r) => r.isInstructor).length,
+                students: assigned.length,
+                admins: admins.length,
+                byGroup,
+              }}
+              channels={status}
+              event={{ id: v.event.id, name: v.event.name }}
+              otherEvent={v.viewingOtherEvent}
+            />
+          )}
         </section>
         <section className="min-w-0">
           <SectionTitle>Sent</SectionTitle>

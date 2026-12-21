@@ -50,7 +50,7 @@ PGlite allows one process at a time. Do not run the `db:*` scripts while the dev
 - Tech inspection: review queue with automatic flags, request changes, grid tech and sticker issue, shop registry.
 - Waivers: who has signed what, reminders, document templates.
 - Promotions: sign off or decline recommendations; every decision is kept.
-- Announcements to everyone, run groups, instructors or students, and a delivery log limited to the administrator's own region. Sign-in codes are never kept in it.
+- Announcements to everyone, run groups, instructors or students, and a delivery log limited to the administrator's own region. Sign-in codes are never kept in it. An announcement goes to the roster of the event in focus, which the composer names beside the Send button; that event has to be published, and one that is not the current event needs a tick to confirm.
 - Incident reports in the PCA form's layout, with due dates, a sketch pad and a print view.
 - Events and history: every event keeps its own records; open a past event to see them.
 
@@ -95,14 +95,15 @@ The app is a good fit for Vercel. It needs these pieces around it:
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Hosted Postgres. Unset means local PGlite. |
-| `CRON_SECRET` | Bearer token Vercel Cron sends to `/api/cron/*`. |
+| `DATABASE_URL` | Hosted Postgres. Unset means the built-in database (PGlite) on a developer's machine; a production server refuses to start without it unless `PGLITE_DIR` is set. |
+| `PGLITE_DIR` | Folder for the built-in database, `.data/pglite` when unset. Setting it is also how to ask for the built-in database on a production server. |
+| `CRON_SECRET` | Bearer token Vercel Cron sends to `/api/cron/*`. At least 32 characters (`openssl rand -hex 32`); the reminder job refuses to run on a missing, short or placeholder value. |
 | `APP_URL` | Public address, used in links emailed to shops. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Email. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Text messages. |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push. Generate with `npx web-push generate-vapid-keys`. |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob for uploads. |
-| `BLOB_ACCESS` | `private` when the Blob store is a private one (recommended). Unset for a public store. |
+| `BLOB_ACCESS` | `private` (the default, and what unset means outside demo mode). A public store is accepted only with `DEMO_MODE=1`; without it, uploads to one are refused. |
 | `DEMO_MODE` | `1` shows sample accounts and the simulated clock. Development and demos only. |
 | `DEMO_SENDS` | `1` lets demo mode really send email and texts. Leave unset unless the demo uses real addresses. |
 

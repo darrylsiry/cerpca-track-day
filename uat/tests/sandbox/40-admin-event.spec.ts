@@ -1270,7 +1270,8 @@ test.describe("announcements", () => {
     let asked = nextConfirm(page);
     await send.click();
     await expect(page.getByRole("alert").filter({ hasText: "Give the announcement a short title." })).toBeVisible();
-    expect(asked.text).toBe(`Send this to ${total} people?`);
+    expect(asked.text).toMatch(new RegExp(`^Send this to ${total} people at .+\\?$`));
+    await expect(page.getByRole("main")).toContainText(/Goes to the roster of .+\./);
     await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(body);
 
     await page.getByRole("textbox", { name: "Title" }).fill(title);

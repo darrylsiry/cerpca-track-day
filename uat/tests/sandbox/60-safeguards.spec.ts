@@ -1222,7 +1222,7 @@ test.describe("an instructor who is away for a day", () => {
 });
 
 test.describe("a draft event is the administrators' business only", () => {
-  test("drivers are not moved onto a draft once the published event is over, and changes to a draft's schedule alert nobody", async ({ browser, problems, page }) => {
+  test("drivers are not moved onto a draft once the published event is over, and neither its schedule nor an announcement alerts its roster", async ({ browser, problems, page }) => {
     const e = event();
     const DRAFT = `UAT ${T} next season`;
     const plus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -1231,7 +1231,21 @@ test.describe("a draft event is the administrators' business only", () => {
     // A driver who will be on the draft's roster, so its schedule has someone it could alert.
     const driver = drivers("r.status = 'confirmed'", "u.last_name, u.first_name")[0];
     const { ctx, page: admin } = await office(browser, problems);
+    const TEAM = `UAT ${T} team note`;
+    const teamNotes = () => count(`select count(*) from announcements where title = '${q(TEAM)}'`);
+    const sendButton = admin.getByRole("button", { name: /^Send to/ });
     try {
+      // While the season's event is published an announcement goes out as usual. The request is kept,
+      // to be sent again when the event in focus is one whose roster must not be told anything.
+      await go(admin, "/admin/announcements");
+      await expect(admin.getByRole("main")).toContainText(`Goes to the roster of ${e.name}.`);
+      await admin.getByLabel("Title").fill(TEAM);
+      await admin.getByRole("textbox", { name: "Message" }).fill("For the event team.");
+      await pick(admin.getByRole("radio", { name: /^Administrators/ }));
+      const usual: Captured = await captureAction(admin, () => sendButton.click());
+      await expect(toast(admin, /^Sent to \d+ (person|people)$/)).toBeVisible();
+      expect(teamNotes()).toBe(1);
+
       // The season's event is over, and the administrators have started on the next one.
       await go(admin, "/admin/events");
       await card(admin, e.name).getByRole("button", { name: "Edit" }).click();
@@ -1240,6 +1254,16 @@ test.describe("a draft event is the administrators' business only", () => {
       await expect(sheet(admin)).toHaveCount(0);
       expect(val(`select status from events where id = '${e.id}'`)).toBe("completed");
 
+      // A finished event's roster is history: the composer gives way to the reason, and the same
+      // request sent straight to the server is refused. (With no event coming up, the one in focus is
+      // the latest finished one, which need not be the season's.)
+      await go(admin, "/admin/announcements");
+      await expect(admin.getByRole("main")).toContainText(/ is finished\s*Announcements to its roster are closed\./);
+      await expect(sendButton).toHaveCount(0);
+      expect(await (await replay(admin, usual)).text(), "the answer to an announcement for a finished event").toContain("is finished");
+      expect(teamNotes(), "announcements sent for a finished event").toBe(1);
+
+      await go(admin, "/admin/events");
       await admin.getByRole("button", { name: "New event" }).click();
       const form = sheet(admin);
       await expect(form.getByLabel("Status")).toHaveValue("draft");
@@ -1282,6 +1306,15 @@ test.describe("a draft event is the administrators' business only", () => {
       expect(val(`select end_date from events where id = '${draftId()}'`), "the draft's last day").toBe(plus(e.end, 91));
       await admin.keyboard.press("Escape");
 
+      // With a driver on its roster, the draft still cannot be announced to.
+      await go(admin, "/admin/announcements");
+      await expect(admin.getByRole("main")).toContainText(`${DRAFT} is still a draft`);
+      await expect(admin.getByRole("main")).toContainText("Publish the event first.");
+      await expect(admin.getByRole("main").getByRole("link", { name: "Open Events and history" })).toHaveAttribute("href", "/admin/events");
+      await expect(sendButton).toHaveCount(0);
+      expect(await (await replay(admin, usual)).text(), "the answer to an announcement for a draft").toContain("is still a draft");
+      expect(teamNotes(), "announcements sent while a draft was in focus").toBe(1);
+
       const live = async () => ((await (await page.context().request.get("/api/live")).json()) as { v: number }).v;
       const versionBefore = await live();
 
@@ -1299,10 +1332,80 @@ test.describe("a draft event is the administrators' business only", () => {
       expect(count(`select count(*) from notifications where event_id = '${draftId()}'`), "alerts about the draft").toBe(0);
       // Nor does a driver's open app reload for it: the version it watches is its own event's.
       expect(await live(), "the schedule version a driver's app is watching").toBe(versionBefore);
+
+      // Both events published: the season's is the current one again, and the administrator is still
+      // looking at next season's. Its roster can be told things now, but only on purpose.
+      sql(`update events set status = 'published' where id in ('${e.id}', '${draftId()}')`);
+      const NEXT = `UAT ${T} next season: save the date`;
+      await go(admin, "/admin/announcements");
+      await expect(admin.getByRole("main")).toContainText(`Goes to the roster of ${DRAFT}.`);
+      await admin.getByLabel("Title").fill(NEXT);
+      await admin.getByRole("textbox", { name: "Message" }).fill("Registration opens in the spring.");
+      await expect(sendButton).toHaveText("Send to 1 person");
+      await expect(sendButton, "Send, before the box is ticked").toBeDisabled();
+      await admin.getByRole("checkbox", { name: `${DRAFT} is not the current event. Send this to its roster anyway.` }).check();
+      const meant: Captured = await captureAction(admin, () => sendButton.click());
+      await expect(toast(admin, "Sent to 1 person")).toBeVisible();
+      // It went to that event's one driver, and to nobody at the current event.
+      expect(sql(`select user_id from notifications where event_id = '${draftId()}'`).map((r) => r[0]), "who was told").toEqual([driver.id]);
+      expect(count(`select count(*) from announcements where title = '${q(NEXT)}' and event_id = '${draftId()}'`)).toBe(1);
+
+      // The same request without the tick is refused by the server, not only by the button.
+      const body = meant.body.toString("latin1");
+      expect(body, "the recorded request carries the tick").toContain('otherEvent"');
+      const unticked: Captured = { ...meant, body: Buffer.from(body.split('otherEvent"').join('xtherEvent"'), "latin1") };
+      expect(await (await replay(admin, unticked)).text(), "the answer to an unconfirmed announcement").toContain("is not the current event");
+      // And a page that was showing the season's roster cannot send to this one's by accident.
+      expect(await (await replay(admin, usual)).text(), "the answer to a page showing another event").toContain("check who the message is for");
+      expect(count(`select count(*) from announcements where title = '${q(NEXT)}'`), "copies of the announcement").toBe(1);
+      expect(teamNotes(), "copies of the first announcement").toBe(1);
     } finally {
-      // The season's event is put back as it was. The draft is left for the sandbox to throw away.
+      // The season's event is put back as it was, and next season's is a draft again. It is left for the sandbox to throw away.
       sql(`update events set status = 'published' where id = '${e.id}'`);
+      sql(`update events set status = 'draft' where name = '${q(DRAFT)}'`);
       await ctx.close();
+    }
+  });
+});
+
+test.describe("someone who belongs to two regions", () => {
+  test("the live-update check follows the region their screens show, whichever row the database reads first", async ({ page }) => {
+    // No screen can create a second region, so this test writes one straight into the sandbox's database:
+    // a copy of the region, a second membership for a sample driver, and a published event with a
+    // schedule version of its own. All three are removed afterwards.
+    const e = event();
+    const home = val(`select org_id from events where id = '${e.id}'`);
+    const owen = val(`select id from users where email = '${PEOPLE.owen.email}'`);
+    const ORG = `uat-org-${T}`, MEM = `uat-mem-${T}`, EV = `uat-event-${T}`;
+    const over = (o: Record<string, unknown>) => `'${q(JSON.stringify(o))}'::jsonb`;
+    const version = (id: string) => count(`select schedule_version from events where id = '${id}'`);
+    const live = async () => ((await (await page.context().request.get("/api/live")).json()) as { v: number }).v;
+    try {
+      sql(`insert into organizations select (jsonb_populate_record(o, ${over({ id: ORG, slug: `uat-${T}`, name: `UAT ${T} other region` })})).* from organizations o where o.id = '${home}'`);
+      sql(`insert into memberships select (jsonb_populate_record(m, ${over({ id: MEM, org_id: ORG })})).* from memberships m where m.user_id = '${owen}' and m.org_id = '${home}'`);
+      sql(`update memberships set created_at = now() where id = '${MEM}'`);
+      sql(`insert into events select (jsonb_populate_record(v, ${over({ id: EV, org_id: ORG, slug: `uat-${T}`, name: `UAT ${T} other region's event`, status: "published", schedule_version: 900001 })})).* from events v where v.id = '${e.id}'`);
+      expect(version(EV)).not.toBe(version(e.id));
+
+      // Joined second, the other region is not the one this person acts in.
+      await signIn(page, "owen");
+      await expect(page.locator("body"), "the event on this person's screens").toContainText(e.name);
+      expect(await live(), "the version watched, with the second region joined later").toBe(version(e.id));
+      // Rewriting the first membership moves its row after the other one in the table. The answer must not change with it.
+      sql(`update memberships set experience = experience where user_id = '${owen}' and org_id = '${home}'`);
+      expect(await live(), "the version watched, after the first membership's row moved").toBe(version(e.id));
+      // A change to the other region's schedule is nothing to this person's app.
+      sql(`update events set schedule_version = schedule_version + 1 where id = '${EV}'`);
+      expect(await live(), "the version watched, after the other region's schedule changed").toBe(version(e.id));
+
+      // The rule is the region joined first, not the order of the rows: were the other region the
+      // earlier one, the check would follow it, as the screens would.
+      sql(`update memberships set created_at = '2000-01-01' where id = '${MEM}'`);
+      expect(await live(), "the version watched, were the other region joined first").toBe(version(EV));
+    } finally {
+      sql(`delete from events where id = '${EV}'`);
+      sql(`delete from memberships where id = '${MEM}'`);
+      sql(`delete from organizations where id = '${ORG}'`);
     }
   });
 });
