@@ -125,6 +125,8 @@ export default screen(async function HomePage() {
               and(
                 eq(s.registrations.eventId, event.id),
                 isNotNull(s.registrations.checkedInAt),
+                // Someone removed from the event after checking in is not at the event.
+                ne(s.registrations.status, "cancelled"),
               ),
             ),
         ]);

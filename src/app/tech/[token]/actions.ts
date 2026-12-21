@@ -1,6 +1,6 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { getDb, schema as s } from "@/db";
 import { TECH_ITEMS, tireCodeDate } from "@/lib/tech-form";
@@ -85,7 +85,10 @@ export async function submitShopInspection(token: string, _prev: ShopSubmitState
       notes: str(fd, "notes").slice(0, 1000),
     };
     const now = new Date();
-    await db
+    // The form is claimed by this statement, not by the check made when the page was read. If the
+    // driver has since cancelled the request, uploaded a paper form or sent a new link, or this same
+    // submit arrived twice, nothing is written and nobody is told a second time.
+    const [signed] = await db
       .update(s.techInspections)
       .set({
         status: "shop_signed",
@@ -101,7 +104,16 @@ export async function submitShopInspection(token: string, _prev: ShopSubmitState
         mechanicTokenExpires: null,
         updatedAt: now,
       })
-      .where(eq(s.techInspections.id, insp.id));
+      .where(
+        and(
+          eq(s.techInspections.id, insp.id),
+          eq(s.techInspections.status, "with_shop"),
+          eq(s.techInspections.mechanicTokenHash, sha256(token)),
+          isNull(s.techInspections.mechanicSignedAt),
+        ),
+      )
+      .returning({ id: s.techInspections.id });
+    if (!signed) return { ok: false, error: "This form has already been signed, or the driver has withdrawn the request. Ask the driver if you were expecting to sign it." };
 
     const failed = Object.values(items).filter((v) => v === "fail").length;
     await notifyUsers({

@@ -25,7 +25,7 @@ import {
   openPromotions,
   sessionOptions,
 } from "@/server/instruction";
-import { getAssignments, getSchedule } from "@/server/queries";
+import { attendedDays, getAssignments, getSchedule } from "@/server/queries";
 import { LogSessionSheet, PrivateNoteSheet, RecommendSheet } from "./forms";
 
 export const metadata: Metadata = { title: "My students" };
@@ -39,6 +39,7 @@ export default screen(async function InstructorPage() {
       </EmptyState>
     );
 
+  const event = v.event;
   const [{ students }, schedule] = await Promise.all([
     getAssignments(v.event.id, v.user.id),
     getSchedule(v.event.id),
@@ -91,8 +92,8 @@ export default screen(async function InstructorPage() {
           {students.map((st) => {
             const group = groupById.get(st.groupId);
             const name = fullName(st.user);
-            const { options, defaultId } = sessionOptions(schedule, st, v.now);
-            const upcoming = nextSession(schedule, st, v.now);
+            const { options, defaultId } = sessionOptions(schedule, { ...st, days: attendedDays(event, st) }, v.now);
+            const upcoming = nextSession(schedule, { ...st, days: attendedDays(event, st) }, v.now);
             const mine = logs.filter(
               (l) => l.studentId === st.user.id && l.eventId === v.event!.id,
             );

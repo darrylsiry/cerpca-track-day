@@ -15,7 +15,7 @@ import {
 } from "@/server/members";
 import { endPairings } from "@/server/pairings";
 import { parseRosterFile, type ImportPreview } from "@/server/roster-import";
-import { asFailure, bool, fail, intOrNull, ok, str } from "@/server/util";
+import { asFailure, bool, fail, intOrNull, ok, str, messageFor } from "@/server/util";
 
 const emailOk = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
@@ -817,11 +817,11 @@ export async function importRoster(
       keptOut,
     };
   } catch (err) {
-    console.error(err);
     return {
       step: "choose",
-      // True as written: the import runs in one transaction.
-      error: `The import failed and nothing was changed.${err instanceof Error && err.message ? ` ${err.message}` : ""}`,
+      // True as written: the import runs in one transaction. The reason is given only when it was
+      // written for the reader; a database error's own message can hold members' details.
+      error: `The import failed and nothing was changed. ${messageFor("import", err)}`,
     };
   }
 }

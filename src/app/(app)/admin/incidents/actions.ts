@@ -271,10 +271,13 @@ export async function unmarkIncidentSent(id: string): Promise<ActionResult> {
       .where(and(eq(s.incidents.id, id), eq(s.incidents.orgId, v.org.id)))
       .limit(1);
     if (!row) return fail("That report no longer exists.");
+    // Only a report that was marked as sent can be un-sent. A draft made "final" this way would skip
+    // the checks a final report has to pass, and could no longer be deleted.
+    if (row.status !== "sent") return fail("This report is not marked as sent.");
     await db
       .update(s.incidents)
       .set({ status: "final", sentAt: null, updatedAt: new Date() })
-      .where(eq(s.incidents.id, id));
+      .where(and(eq(s.incidents.id, id), eq(s.incidents.status, "sent")));
   } catch (err) {
     return asFailure(err);
   }

@@ -14,6 +14,11 @@ import { sha256 } from "./util";
  * is stored.
  */
 export async function withinLimit(name: string, subject: string, limit: number, windowMinutes: number, now = new Date()): Promise<boolean> {
+  return (await countUse(name, subject, windowMinutes, now)) <= limit;
+}
+
+/** Count one use and return how many there have now been in this window, for a caller that acts on a particular count. */
+export async function countUse(name: string, subject: string, windowMinutes: number, now = new Date()): Promise<number> {
   const db = await getDb();
   const windowMs = windowMinutes * 60_000;
   const windowStart = new Date(Math.floor(now.getTime() / windowMs) * windowMs);
@@ -25,5 +30,5 @@ export async function withinLimit(name: string, subject: string, limit: number, 
     .returning({ count: s.rateLimits.count });
   // The first use in a window is a cheap moment to drop windows that ended long ago.
   if (row.count === 1) await db.delete(s.rateLimits).where(lt(s.rateLimits.windowStart, new Date(now.getTime() - 86_400_000)));
-  return row.count <= limit;
+  return row.count;
 }

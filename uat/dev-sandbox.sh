@@ -22,7 +22,7 @@ WORK="$ROOT/uat/.work"; mkdir -p "$WORK"
 export LC_ALL="${LC_ALL:-en_US.UTF-8}"
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/opt/postgresql@16/bin"
 sb_env() {
-  env DATABASE_URL="$DB_URL" DEMO_MODE=1 CRON_SECRET="uat-sandbox-cron-secret" TZ=UTC APP_URL="$URL" NODE_ENV=production \
+  env DATABASE_URL="$DB_URL" DEMO_MODE=1 CRON_SECRET="uat-sandbox-cron-secret-protects-nothing-real" TZ=UTC APP_URL="$URL" NODE_ENV=production \
     RESEND_API_KEY= EMAIL_FROM= TWILIO_ACCOUNT_SID= TWILIO_AUTH_TOKEN= TWILIO_FROM= BLOB_READ_WRITE_TOKEN= \
     NEXT_PUBLIC_VAPID_PUBLIC_KEY= VAPID_PRIVATE_KEY= VAPID_SUBJECT= NEXT_TELEMETRY_DISABLED=1 "$@"
 }

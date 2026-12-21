@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { UserFacingError } from "./util";
 
 /*
  * File uploads (photos or PDFs of paper tech forms).
@@ -10,10 +11,9 @@ import path from "node:path";
  * administrators can open. Where the bytes live never reaches a browser:
  *
  *  BLOB_READ_WRITE_TOKEN set   → Vercel Blob, read back through the route with
- *                                 the server's token. BLOB_ACCESS says what kind
- *                                 of store the token is for: "private" (use this
- *                                 for real data) or "public" (the default, for a
- *                                 store created before private ones existed).
+ *                                 the server's token. The store must be a private
+ *                                 one (BLOB_ACCESS=private, also the default); a
+ *                                 public store is accepted in demo mode only.
  *  BLOB_READ_WRITE_TOKEN unset → ./.data/uploads on this machine.
  */
 
@@ -33,7 +33,20 @@ const FILE_ROUTE = "/api/files/";
 const localRoot = () => path.join(/* turbopackIgnore: true */ process.cwd(), ".data", "uploads");
 const safeSegment = (v: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v) && !v.includes("..");
 const blobToken = () => process.env.BLOB_READ_WRITE_TOKEN;
-const blobAccess = (): "private" | "public" => (process.env.BLOB_ACCESS === "private" ? "private" : "public");
+/**
+ * What kind of store the token is for. Uploads are signed paperwork, so the
+ * store is private unless this server is a demonstration: in demo mode
+ * (DEMO_MODE=1) a public store is accepted, and is the default so a demo set up
+ * before private stores existed keeps working. Anywhere else a public store is
+ * refused, and an upload to one fails instead of being readable by its address.
+ */
+function blobAccess(): "private" | "public" {
+  const demo = process.env.DEMO_MODE === "1";
+  const asked = process.env.BLOB_ACCESS;
+  if (asked === "private" || (!asked && !demo)) return "private";
+  if (!demo) throw new Error("BLOB_ACCESS is set to a public store, which is only allowed in demo mode. Create a private store and set BLOB_ACCESS=private.");
+  return "public";
+}
 
 /**
  * Whether a file's first bytes are what its declared type says. The type a
@@ -63,11 +76,11 @@ export function matchesType(bytes: Uint8Array, type: string): boolean {
 /** Store an upload and return the reference to save on the record. */
 export async function saveUpload(file: File, prefix: string): Promise<string> {
   const ext = UPLOAD_TYPES[file.type];
-  if (!ext) throw new Error("Upload a photo (JPEG, PNG, WebP or HEIC) or a PDF.");
+  if (!ext) throw new UserFacingError("Upload a photo (JPEG, PNG, WebP or HEIC) or a PDF.");
   const segments = prefix.split("/").filter(Boolean);
   if (!segments.length || !segments.every(safeSegment)) throw new Error("That upload location is not allowed.");
   const data = Buffer.from(await file.arrayBuffer());
-  if (!matchesType(data.subarray(0, 16), file.type)) throw new Error("That file is not the kind of photo or PDF its name says it is. Save it again as a JPEG, PNG or PDF and upload that.");
+  if (!matchesType(data.subarray(0, 16), file.type)) throw new UserFacingError("That file is not the kind of photo or PDF its name says it is. Save it again as a JPEG, PNG or PDF and upload that.");
   const name = `${randomUUID()}.${ext}`;
   const pathname = `${segments.join("/")}/${name}`;
 

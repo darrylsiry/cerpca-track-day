@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb, schema as s } from "@/db";
 import { fullName, vehicleLabel } from "@/lib/cn";
 import { inItem } from "@/lib/schedule";
@@ -6,6 +6,7 @@ import type { AnnouncementAudience } from "@/lib/types";
 import { waiverCounts } from "./clearance";
 import { livePairings } from "./pairings";
 import { getRoster } from "./queries";
+import { onRoster } from "./roster";
 
 /* Read models and helpers shared by the administrator screens. */
 
@@ -113,26 +114,32 @@ export async function getRosterView(
 }
 
 /** Resolve an announcement audience to the people registered for an event. */
+/**
+ * `dayIndex` (0 for the event's first day, 1 for its second) limits the answer
+ * to people who attend that day. A change to Saturday's schedule is no business
+ * of someone who is only coming on Sunday, and the session reminders already
+ * leave them out.
+ */
 export async function audienceUserIds(
   eventId: string,
   orgId: string,
   audience: AnnouncementAudience,
+  dayIndex?: number,
 ): Promise<string[]> {
   const db = await getDb();
-  const regs = await db
-    .select({
-      userId: s.registrations.userId,
-      groupId: s.registrations.runGroupId,
-      isInstructor: s.registrations.isInstructor,
-      solo: s.registrations.solo,
-    })
-    .from(s.registrations)
-    .where(
-      and(
-        eq(s.registrations.eventId, eventId),
-        ne(s.registrations.status, "cancelled"),
-      ),
-    );
+  const regs = (
+    await db
+      .select({
+        userId: s.registrations.userId,
+        groupId: s.registrations.runGroupId,
+        isInstructor: s.registrations.isInstructor,
+        solo: s.registrations.solo,
+        day1: s.registrations.attendsDay1,
+        day2: s.registrations.attendsDay2,
+      })
+      .from(s.registrations)
+      .where(and(eq(s.registrations.eventId, eventId), onRoster()))
+  ).filter((r) => (dayIndex === 0 ? r.day1 : dayIndex === 1 ? r.day2 : true));
   switch (audience.kind) {
     case "all":
       return regs.map((r) => r.userId);

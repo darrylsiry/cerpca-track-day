@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { cookies } from "next/headers";
 import { getDb, schema as s } from "@/db";
-import { addDays, daysBetween } from "@/lib/time";
+import { addDays, daysBetween, weekday } from "@/lib/time";
 import type { ActionResult } from "@/lib/types";
 import { bumpSchedule } from "@/server/admin";
 import { EVENT_COOKIE, requireAdmin } from "@/server/auth";
@@ -60,6 +60,22 @@ export async function saveEvent(
       // Moving the dates carries the schedule with it, in one transaction: the event never has its
       // new dates with some of its sessions still on the old ones.
       const shift = daysBetween(before.startDate, startDate);
+      // Sessions on a day the event would no longer have cannot be reached from the schedule editor
+      // afterwards, so the dates are not shortened over them.
+      const scheduled = await db
+        .select({ day: s.scheduleItems.day })
+        .from(s.scheduleItems)
+        .where(eq(s.scheduleItems.eventId, id));
+      const dropped = [...new Set(scheduled.map((i) => i.day).filter((d) => {
+        const moved = addDays(d, shift);
+        return moved < startDate || moved > endDate;
+      }))].sort();
+      if (dropped.length) {
+        const count = scheduled.filter((i) => dropped.includes(i.day)).length;
+        return fail(
+          `${count} schedule ${count === 1 ? "item is" : "items are"} on ${dropped.map(weekday).join(" and ")}, which the new dates leave out. Move or delete ${count === 1 ? "it" : "them"} in the schedule editor first, then change the dates.`,
+        );
+      }
       await db.transaction(async (tx) => {
         await tx.update(s.events).set(base).where(eq(s.events.id, id));
         if (shift === 0) return;

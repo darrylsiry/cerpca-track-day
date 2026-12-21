@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { getDb, schema as s } from "@/db";
 import { fullName } from "@/lib/cn";
@@ -9,15 +9,34 @@ import type { ActionResult } from "@/lib/types";
 import { adminUserIds } from "@/server/admin";
 import { requireEvent, type Viewer } from "@/server/auth";
 import { notifyUsers } from "@/server/notify";
-import { asFailure, fail, ok, str, strs } from "@/server/util";
+import { asFailure, fail, ok, str, strs, UserFacingError } from "@/server/util";
 
-/** An instructor may act on a student only while assigned to them at this event; administrators always may. */
+/**
+ * An instructor may act on a student only while assigned to them at this event.
+ * An administrator may act on anyone on this event's roster, and on nobody
+ * else: an id from outside the event must not get a session logged against it
+ * or an alert sent to it.
+ */
 async function assertCanInstruct(
   v: Viewer & { event: { id: string } },
   studentId: string,
 ) {
-  if (v.isAdmin) return;
   const db = await getDb();
+  if (v.isAdmin) {
+    const [reg] = await db
+      .select({ id: s.registrations.id })
+      .from(s.registrations)
+      .where(
+        and(
+          eq(s.registrations.eventId, v.event.id),
+          eq(s.registrations.userId, studentId),
+          ne(s.registrations.status, "cancelled"),
+        ),
+      )
+      .limit(1);
+    if (!reg) throw new UserFacingError("This driver is not on the roster for this event.");
+    return;
+  }
   const [a] = await db
     .select({ id: s.instructorAssignments.id })
     .from(s.instructorAssignments)
@@ -29,7 +48,7 @@ async function assertCanInstruct(
       ),
     )
     .limit(1);
-  if (!a) throw new Error("This driver is not assigned to you at this event.");
+  if (!a) throw new UserFacingError("This driver is not assigned to you at this event.");
 }
 
 export async function logSession(

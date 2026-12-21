@@ -81,22 +81,24 @@ export default screen(async function AnnouncementsPage({
         <div className="mb-5 grid gap-3 sm:grid-cols-3">
           {(
             [
-              ["Email", status.email, "Resend"],
-              ["Text messages", status.sms, "Twilio"],
-              ["Push notifications", status.push, "Web Push"],
+              ["Email", status.email, "Resend", status.held.email],
+              ["Text messages", status.sms, "Twilio", status.held.sms],
+              ["Push notifications", status.push, "Web Push", false],
             ] as const
-          ).map(([label, on, provider]) => (
+          ).map(([label, on, provider, held]) => (
             <Card key={label} className="px-4 py-3">
               <p className="flex items-center justify-between gap-2">
                 <span className="font-bold">{label}</span>
                 <Pill tone={on ? "good" : "warn"}>
-                  {on ? "Connected" : "Not set up"}
+                  {on ? "Connected" : held ? "Held in demo mode" : "Not set up"}
                 </Pill>
               </p>
               <p className="mt-1 text-[13px] text-ink-2">
                 {on
                   ? `Sending through ${provider}.`
-                  : `Messages are logged as “simulated” until ${provider} keys are added. See the README.`}
+                  : held
+                    ? `${provider} is connected, but demo mode is on and the sample people's addresses are made up, so messages are logged as “simulated”.`
+                    : `Messages are logged as “simulated” until ${provider} keys are added. See the README.`}
               </p>
             </Card>
           ))}

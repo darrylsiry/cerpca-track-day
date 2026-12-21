@@ -5,6 +5,7 @@ import { eachDay } from "@/lib/time";
 import type { GroupLite, ScheduleEntry } from "@/lib/types";
 import type { Viewer } from "./auth";
 import { clearanceFor } from "./clearance";
+import { onRoster } from "./roster";
 
 /* Read models shared by several screens. Feature-specific reads live beside their pages. */
 
@@ -88,7 +89,7 @@ export async function getPeople(eventId: string, userIds: string[]): Promise<Map
     .from(s.registrations)
     .innerJoin(s.users, eq(s.users.id, s.registrations.userId))
     .leftJoin(s.vehicles, eq(s.vehicles.id, s.registrations.vehicleId))
-    .where(and(eq(s.registrations.eventId, eventId), inArray(s.registrations.userId, userIds), ne(s.registrations.status, "cancelled")));
+    .where(and(eq(s.registrations.eventId, eventId), inArray(s.registrations.userId, userIds), onRoster()));
   return new Map(
     rows.map((r) => [
       r.user.id,
@@ -101,13 +102,18 @@ export function eventDays(event: { startDate: string; endDate: string }) {
   return eachDay(event.startDate, event.endDate);
 }
 
+/** The event days a person attends. Events longer than two days count every further day as attended. */
+export function attendedDays(event: { startDate: string; endDate: string }, person: { attendsDay1: boolean; attendsDay2: boolean }): string[] {
+  return eventDays(event).filter((_, i) => (i === 0 ? person.attendsDay1 : i === 1 ? person.attendsDay2 : true));
+}
+
 /** How the viewer's schedule is picked out: their group, their solo status, and their students. */
 export function viewerLens(v: Viewer, students: PersonCard[]) {
   return {
     groupId: v.registration?.runGroupId ?? null,
     solo: Boolean(v.registration?.solo),
     instructing: Boolean(v.registration?.isInstructor),
-    students: students.map((st) => ({ groupId: st.groupId, solo: st.solo, firstName: st.user.firstName })),
+    students: students.map((st) => ({ groupId: st.groupId, solo: st.solo, firstName: st.user.firstName, days: v.event ? attendedDays(v.event, st) : undefined })),
     days: viewerDays(v),
   };
 }
@@ -163,7 +169,7 @@ export async function getRoster(eventId: string): Promise<RosterRow[]> {
     .innerJoin(s.users, eq(s.users.id, s.registrations.userId))
     .innerJoin(s.runGroups, eq(s.runGroups.id, s.registrations.runGroupId))
     .leftJoin(s.vehicles, eq(s.vehicles.id, s.registrations.vehicleId))
-    .where(and(eq(s.registrations.eventId, eventId), ne(s.registrations.status, "cancelled")))
+    .where(and(eq(s.registrations.eventId, eventId), onRoster()))
     .orderBy(asc(s.users.lastName), asc(s.users.firstName));
   return rows;
 }

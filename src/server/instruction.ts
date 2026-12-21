@@ -8,17 +8,19 @@ import type { Viewer } from "./auth";
 
 export type SessionOption = { id: string; label: string; past: boolean };
 
+/** A driver as these helpers see them. `days`: the event days they attend (every day, when not given). */
+type Driver = { groupId: string; solo: boolean; days?: string[] };
+/** In the session's run groups, and at the event that day. */
+const drivesIn = (i: ScheduleEntry, driver: Driver) => inItem(i, driver.groupId, driver.solo) && (!driver.days || driver.days.includes(i.day));
+
 /** A driver's track sessions as choices for "which session are you logging?". */
 export function sessionOptions(
   schedule: ScheduleEntry[],
-  driver: { groupId: string; solo: boolean },
+  driver: Driver,
   now: ZonedNow,
 ): { options: SessionOption[]; defaultId: string | null } {
   const items = schedule.filter(
-    (i) =>
-      i.kind === "track" &&
-      !i.cancelled &&
-      inItem(i, driver.groupId, driver.solo),
+    (i) => i.kind === "track" && !i.cancelled && drivesIn(i, driver),
   );
   const options = items.map((i) => ({
     id: i.id,
@@ -36,7 +38,7 @@ export function sessionOptions(
 
 export function nextSession(
   schedule: ScheduleEntry[],
-  driver: { groupId: string; solo: boolean },
+  driver: Driver,
   now: ZonedNow,
 ): ScheduleEntry | null {
   return (
@@ -44,7 +46,7 @@ export function nextSession(
       (i) =>
         i.kind === "track" &&
         !i.cancelled &&
-        inItem(i, driver.groupId, driver.solo) &&
+        drivesIn(i, driver) &&
         (i.day > now.day || (i.day === now.day && i.endMin > now.minutes)),
     ) ?? null
   );

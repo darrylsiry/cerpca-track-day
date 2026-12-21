@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, ne } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after, connection } from "next/server";
@@ -7,8 +7,10 @@ import { cache } from "react";
 import { getDb, schema as s } from "@/db";
 import type { EventRow, Membership, Organization, Registration, RunGroup, Track, User } from "@/db/schema";
 import { zoned, type ZonedNow } from "@/lib/time";
-import { channelStatus, sendEmail } from "./notify";
-import { withinLimit } from "./rate-limit";
+import { channelStatus, notifyUsers, sendEmail } from "./notify";
+import { countUse, withinLimit } from "./rate-limit";
+import { UserFacingError } from "./util";
+import { isOnRoster } from "./roster";
 
 export const SESSION_COOKIE = "td_session";
 export const EVENT_COOKIE = "td_event";
@@ -68,38 +70,64 @@ export const getSessionUser = cache(async (): Promise<User | null> => {
 /* ───────────── One-time sign-in codes ───────────── */
 
 const CODE_MINUTES = 10;
-/** Guesses allowed against one code. */
-const CODE_ATTEMPTS = 5;
+/** How many of the newest unused codes for an address are honoured. */
+const LIVE_CODES = 3;
 /*
  * Limits on asking for codes and on guessing them. Each use is counted in one
  * statement before anything else happens (see ./rate-limit), so a burst of
  * requests cannot share a budget.
  *
- *  - Per email: 5 codes in 15 minutes, and 10 guesses an hour across all of an
- *    address's codes. At 10 guesses an hour a 6-digit code cannot be found by
- *    guessing, however many fresh codes are requested.
+ * The limits are kept per person per place, so that somebody else hammering a
+ * member's address cannot use up the member's own allowance and lock them out:
+ *
+ *  - Per email from one network address: 5 codes in 15 minutes and 10 guesses
+ *    an hour. At 10 guesses an hour a 6-digit code cannot be found by guessing.
+ *  - Per email from everywhere together: a ceiling three times that, so many
+ *    machines working on one address are still held to a rate at which a code
+ *    cannot be guessed. When the guess ceiling is reached the region's
+ *    administrators are told, because by then the member is shut out too.
  *  - Per network address: generous, because a whole paddock can share one
  *    address on the track's Wi-Fi on the morning of an event. It stops one
- *    machine from working through many accounts.
+ *    machine from working through many accounts, and is checked first, so a
+ *    machine that is already refused adds nothing to anyone's count.
  */
 const LIMIT = {
-  codesPerEmail: { n: 5, minutes: 15 },
-  codesPerAddress: { n: 100, minutes: 15 },
-  triesPerEmail: { n: 10, minutes: 60 },
-  triesPerAddress: { n: 300, minutes: 15 },
+  code: { pair: 5, email: 15, address: 100, minutes: 15, addressMinutes: 15 },
+  try: { pair: 10, email: 30, address: 300, minutes: 60, addressMinutes: 15 },
 };
 
-/** Count this request against its email and (when known) network address. False when either is over its limit. */
+/** Count this request against its network address, its email from that address, and its email overall. False when any is over its limit. */
 async function allowed(kind: "code" | "try", email: string): Promise<boolean> {
-  const perEmail = kind === "code" ? LIMIT.codesPerEmail : LIMIT.triesPerEmail;
-  const perAddress = kind === "code" ? LIMIT.codesPerAddress : LIMIT.triesPerAddress;
+  const limit = LIMIT[kind];
   const ip = await clientIp();
-  const [emailOk, addressOk] = await Promise.all([
-    withinLimit(`signin:${kind}:email`, email, perEmail.n, perEmail.minutes),
-    // Without a proxy in front there is no address to count by; the per-email limits still apply.
-    ip ? withinLimit(`signin:${kind}:address`, ip, perAddress.n, perAddress.minutes) : true,
-  ]);
-  return emailOk && addressOk;
+  // Without a proxy in front there is no address to count by; the per-email limits still apply.
+  if (ip && !(await withinLimit(`signin:${kind}:address`, ip, limit.address, limit.addressMinutes))) return false;
+  if (!(await withinLimit(`signin:${kind}:pair`, `${email}|${ip ?? ""}`, limit.pair, limit.minutes))) return false;
+  const everywhere = await countUse(`signin:${kind}:email`, email, limit.minutes);
+  // Told once, by the request that crosses the line.
+  if (kind === "try" && everywhere === limit.email + 1) after(() => warnOfGuessing(email, limit.email));
+  return everywhere <= limit.email;
+}
+
+/** Tell a member's administrators that sign-in for their address has been paused by guessing from several places. */
+async function warnOfGuessing(email: string, guesses: number) {
+  const db = await getDb();
+  const [user] = await db.select().from(s.users).where(eq(s.users.email, email)).limit(1);
+  if (!user) return;
+  const regions = db.select({ id: s.memberships.orgId }).from(s.memberships).where(eq(s.memberships.userId, user.id));
+  const admins = await db
+    .select({ id: s.memberships.userId })
+    .from(s.memberships)
+    .where(and(inArray(s.memberships.orgId, regions), eq(s.memberships.isAdmin, true)));
+  if (!admins.length) return;
+  await notifyUsers({
+    userIds: [...new Set(admins.map((a) => a.id))],
+    title: `Sign-in is paused for ${user.firstName} ${user.lastName}`,
+    body: `More than ${guesses} wrong sign-in codes were entered for ${email} within an hour, from more than one place. Their sign-in by code is paused until the hour is up. Nobody got into the account. If they need to get in sooner, they are still signed in on any device they already used.`,
+    href: `/admin/roster/${user.id}`,
+    kind: "account",
+    channels: ["inapp"],
+  });
 }
 
 /** The same for everyone, and never contains the code. Migration 0003 rewrote older log rows to this. */
@@ -146,34 +174,59 @@ export async function verifySignInCode(rawEmail: string, code: string): Promise<
   const wrong = { user: null, limited: false };
   const db = await getDb();
   const now = new Date();
-  const [latest] = await db
-    .select({ id: s.otpCodes.id })
+  // Any of the newest few codes will do, so a code somebody else asks for does not make the one
+  // already in the member's inbox useless. Guessing is held back by the limits above, which count
+  // every attempt before it is looked at; there is no per-code count for a stranger to run out.
+  const recent = await db
+    .select({ id: s.otpCodes.id, codeHash: s.otpCodes.codeHash })
     .from(s.otpCodes)
     .where(and(eq(s.otpCodes.email, email), isNull(s.otpCodes.consumedAt), gt(s.otpCodes.expiresAt, now)))
     .orderBy(desc(s.otpCodes.createdAt))
-    .limit(1);
-  if (!latest) return wrong;
-
-  // Count the guess before looking at it, in one statement: guesses that arrive together each use one of the code's attempts.
-  const [claimed] = await db
-    .update(s.otpCodes)
-    .set({ attempts: sql`${s.otpCodes.attempts} + 1` })
-    .where(and(eq(s.otpCodes.id, latest.id), lt(s.otpCodes.attempts, CODE_ATTEMPTS), isNull(s.otpCodes.consumedAt), gt(s.otpCodes.expiresAt, now)))
-    .returning({ codeHash: s.otpCodes.codeHash });
-  if (!claimed) return wrong;
+    .limit(LIVE_CODES);
   const given = Buffer.from(sha(`${email}:${code.trim()}`), "hex");
-  const stored = Buffer.from(claimed.codeHash, "hex");
-  if (given.length !== stored.length || !timingSafeEqual(given, stored)) return wrong;
+  let match: string | null = null;
+  // Every candidate is compared, in constant time, whether or not an earlier one matched.
+  for (const c of recent) {
+    const stored = Buffer.from(c.codeHash, "hex");
+    if (stored.length === given.length && timingSafeEqual(given, stored)) match = c.id;
+  }
+  if (!match) return wrong;
 
   // A code opens one session: only the request that marks it used goes on.
   const [used] = await db
     .update(s.otpCodes)
     .set({ consumedAt: now })
-    .where(and(eq(s.otpCodes.id, latest.id), isNull(s.otpCodes.consumedAt)))
+    .where(and(eq(s.otpCodes.id, match), isNull(s.otpCodes.consumedAt)))
     .returning({ id: s.otpCodes.id });
   if (!used) return wrong;
   const [user] = await db.select().from(s.users).where(eq(s.users.email, email)).limit(1);
   return { user: user ?? null, limited: false };
+}
+
+/**
+ * The event a member is shown when they have not chosen one: the next published
+ * event that has not ended, or failing that the most recent event. A draft is
+ * the administrators' work in progress, so only they fall back to one; everyone
+ * else gets the latest event that has been published (or none), and never sees
+ * a draft's schedule, waivers or tech form.
+ */
+export async function defaultEvent(org: Pick<Organization, "id" | "timezone">, isAdmin: boolean, nowMs: number): Promise<EventRow | null> {
+  const db = await getDb();
+  const today = zoned(new Date(nowMs), org.timezone).day;
+  const [upcoming] = await db
+    .select()
+    .from(s.events)
+    .where(and(eq(s.events.orgId, org.id), eq(s.events.status, "published"), gte(s.events.endDate, today)))
+    .orderBy(asc(s.events.startDate))
+    .limit(1);
+  if (upcoming) return upcoming;
+  const [latest] = await db
+    .select()
+    .from(s.events)
+    .where(isAdmin ? eq(s.events.orgId, org.id) : and(eq(s.events.orgId, org.id), ne(s.events.status, "draft")))
+    .orderBy(desc(s.events.startDate))
+    .limit(1);
+  return latest ?? null;
 }
 
 /* ───────────── The viewer: who is looking, at which event, in what role ───────────── */
@@ -220,26 +273,7 @@ export const getViewer = cache(async (): Promise<Viewer> => {
 
   const groups = await db.select().from(s.runGroups).where(eq(s.runGroups.orgId, org.id)).orderBy(asc(s.runGroups.sortOrder));
 
-  const today = zoned(new Date(nowMs), org.timezone).day;
-  const [upcoming] = await db
-    .select()
-    .from(s.events)
-    .where(and(eq(s.events.orgId, org.id), eq(s.events.status, "published"), gte(s.events.endDate, today)))
-    .orderBy(asc(s.events.startDate))
-    .limit(1);
-  let event: EventRow | null = upcoming ?? null;
-  if (!event) {
-    // Nothing published is coming up: fall back to the most recent event. A draft is the administrators'
-    // work in progress, so only they fall back to one; everyone else gets the latest event that has been
-    // published (or none), and never sees a draft's schedule, waivers or tech form.
-    const [latest] = await db
-      .select()
-      .from(s.events)
-      .where(membership.isAdmin ? eq(s.events.orgId, org.id) : and(eq(s.events.orgId, org.id), ne(s.events.status, "draft")))
-      .orderBy(desc(s.events.startDate))
-      .limit(1);
-    event = latest ?? null;
-  }
+  let event = await defaultEvent(org, membership.isAdmin, nowMs);
   const defaultEventId = event?.id ?? null;
   const chosen = jar.get(EVENT_COOKIE)?.value;
   if (chosen && membership.isAdmin && chosen !== defaultEventId) {
@@ -256,7 +290,7 @@ export const getViewer = cache(async (): Promise<Viewer> => {
       .from(s.registrations)
       .where(and(eq(s.registrations.eventId, event.id), eq(s.registrations.userId, user.id)))
       .limit(1);
-    registration = reg && reg.status !== "cancelled" ? reg : null;
+    registration = isOnRoster(reg) ? reg : null;
   }
   const groupId = registration?.runGroupId ?? membership.runGroupId;
   const tz = track?.timezone ?? org.timezone;
@@ -300,7 +334,7 @@ export async function requireInstructor(): Promise<Viewer> {
 /** For Server Actions: the viewer plus a guaranteed event. */
 export async function requireEvent(role: "any" | "admin" | "instructor" = "any") {
   const v = role === "admin" ? await requireAdmin() : role === "instructor" ? await requireInstructor() : await getViewer();
-  if (!v.event) throw new Error("There is no event to work with yet.");
+  if (!v.event) throw new UserFacingError("There is no event to work with yet.");
   return v as Viewer & { event: EventRow };
 }
 

@@ -72,23 +72,35 @@ function movedFromFor(
  * about either would be about something the person cannot see or act on.
  */
 const announces = (v: EventViewer) => v.event.status === "published";
+
+/** What a schedule item can be, and who it can be for. */
+const KINDS = ["track", "classroom", "meeting", "break", "other"];
+const AUDIENCES = ["groups", "all", "instructors", "none"];
 /** What to tell the administrator in place of "N people alerted". */
 const notAnnounced = (v: EventViewer) =>
   v.event.status === "draft"
     ? "No alert was sent: the event is still a draft"
     : "No alert was sent: the event is not published";
 
+/** Which of the event's days a date is: 0, 1… or undefined when it is not one of them. */
+const dayIndexOf = (v: EventViewer, day: string | undefined) => {
+  const i = day ? eventDays(v.event).indexOf(day) : -1;
+  return i >= 0 ? i : undefined;
+};
+
+/** `day`: the day the change is about, so only people who attend it are told. */
 async function announceChange(
   v: EventViewer,
   audience: AnnouncementAudience,
   title: string,
   body: string,
   only?: string[],
+  day?: string,
 ) {
   if (!announces(v)) return;
   const db = await getDb();
   const userIds =
-    only ?? (await audienceUserIds(v.event.id, v.org.id, audience));
+    only ?? (await audienceUserIds(v.event.id, v.org.id, audience, dayIndexOf(v, day)));
   if (!userIds.length) return;
   const [row] = await db
     .insert(s.announcements)
@@ -135,6 +147,10 @@ export async function saveItem(
       return fail("The end time has to be after the start time.");
     const kind = str(fd, "kind") || "track";
     const audience = str(fd, "audience") || "groups";
+    // Anything else would be stored and then belong to nobody: no schedule would show it as "mine"
+    // and no alert or reminder would ever be sent for it.
+    if (!KINDS.includes(kind)) return fail("Choose what kind of item this is.");
+    if (!AUDIENCES.includes(audience)) return fail("Choose who the item is for.");
     const groupIds =
       audience === "groups"
         ? strs(fd, "groupIds").filter((g) => v.groups.some((x) => x.id === g))
@@ -177,7 +193,7 @@ export async function saveItem(
     const db = await getDb();
     let changed = "";
     // The people this item was for before the edit: they are told if it is no longer theirs.
-    let was: { audience: AnnouncementAudience; text: string } | null = null;
+    let was: { audience: AnnouncementAudience; day: string; text: string } | null = null;
     if (id) {
       const [before] = await db
         .select()
@@ -198,6 +214,7 @@ export async function saveItem(
       if (wasFor)
         was = {
           audience: wasFor,
+          day: before.day,
           text: `${before.title} on ${weekday(before.day)} at ${clock(before.startMin)} is no longer on your schedule.`,
         };
       if (before.startMin !== startMin || before.day !== day)
@@ -219,11 +236,11 @@ export async function saveItem(
     } else if (bool(fd, "notify")) {
       const now = audienceOf({ audience, groupIds, groupParts });
       const nowIds = now
-        ? await audienceUserIds(v.event.id, v.org.id, now)
+        ? await audienceUserIds(v.event.id, v.org.id, now, dayIndexOf(v, day))
         : [];
       // Changing who a session is for takes it away from someone: they hear about it too.
       const lost = was
-        ? (await audienceUserIds(v.event.id, v.org.id, was.audience)).filter(
+        ? (await audienceUserIds(v.event.id, v.org.id, was.audience, dayIndexOf(v, was.day))).filter(
             (u) => !nowIds.includes(u),
           )
         : [];
@@ -277,6 +294,8 @@ export async function setCancelled(
         cancelled
           ? `${weekday(item.day)}'s ${clock(item.startMin)} ${item.title} session will not run.`
           : `${weekday(item.day)}'s ${clock(item.startMin)} ${item.title} session is back on the schedule.`,
+        undefined,
+        item.day,
       );
     }
     refresh();
@@ -292,17 +311,34 @@ export async function deleteItem(id: string): Promise<ActionResult> {
   try {
     const v = await requireEvent("admin");
     const db = await getDb();
-    await db
+    const [item] = await db
       .delete(s.scheduleItems)
       .where(
         and(
           eq(s.scheduleItems.id, id),
           eq(s.scheduleItems.eventId, v.event.id),
         ),
-      );
+      )
+      .returning();
+    if (!item) return fail("That item no longer exists.");
     await bumpSchedule(v.event.id);
+    // Taking a session that has yet to run off a published schedule is a cancellation to the people
+    // in it, so they are told the same way. One that was already cancelled has been announced, and
+    // one that is over is only being tidied away.
+    const audience = audienceOf(item);
+    const over = item.day < v.now.day || (item.day === v.now.day && item.endMin <= v.now.minutes);
+    const told = Boolean(audience) && !item.cancelled && !over && announces(v);
+    if (told && audience)
+      await announceChange(
+        v,
+        audience,
+        `Cancelled: ${item.title}, ${clock(item.startMin)}`,
+        `${weekday(item.day)}'s ${clock(item.startMin)} ${item.title} session will not run.`,
+        undefined,
+        item.day,
+      );
     refresh();
-    return ok("Removed from the schedule");
+    return ok(told ? "Removed from the schedule and announced" : "Removed from the schedule");
   } catch (err) {
     return asFailure(err);
   }
@@ -369,6 +405,8 @@ export async function shiftSchedule(
         { kind: "all" },
         `Schedule running ${Math.abs(minutes)} minutes ${minutes > 0 ? "later" : "earlier"}`,
         `Everything from ${clock(from)} on ${weekday(day)} moves ${Math.abs(minutes)} minutes ${minutes > 0 ? "later" : "earlier"}.${reason ? ` ${reason}` : ""} Your times in the app are already updated.`,
+        undefined,
+        day,
       );
     }
     refresh();

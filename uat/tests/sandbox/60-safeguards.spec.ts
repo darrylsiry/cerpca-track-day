@@ -2,6 +2,7 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import fs from "node:fs";
 import { test as base, expect, signIn, sql, val, openBrowser, PEOPLE, T } from "./fixtures";
 import { clashesIfPaired, clashShort, clashText, isDoubleBooking, pairingClashes, type PairedStudent, type PairingPerson } from "../../../src/lib/pairing";
+import { relevance, studentsIn } from "../../../src/lib/schedule";
 
 // Things that must not slip through at an event:
 //  - a sign-in code cannot be found by guessing, however fast or however many codes are asked for;
@@ -135,7 +136,8 @@ async function captureAction(page: Page, trigger: () => Promise<unknown>) {
   const h = await req.allHeaders();
   return { url: req.url(), body: req.postDataBuffer() ?? Buffer.from(""), headers: { "next-action": h["next-action"], "content-type": h["content-type"], accept: h["accept"] ?? "text/x-component", origin: new URL(req.url()).origin } };
 }
-type Captured = Awaited<ReturnType<typeof captureAction>>;
+/** A recorded request. Its headers can be added to, to send a copy as if from another network address. */
+type Captured = Omit<Awaited<ReturnType<typeof captureAction>>, "headers"> & { headers: Record<string, string> };
 const replay = (as: Page, a: Captured) => as.context().request.post(a.url, { headers: a.headers, data: a.body, maxRedirects: 0, failOnStatusCode: false });
 
 /** Limits are counted in fixed windows. Wait out the last moments of one, so a test's requests all land in the same window. */
@@ -146,10 +148,13 @@ async function clearOfWindowEnd(minutes: number, margin = 40_000) {
 
 // ───── sign-in codes
 
+/** The White driver a later test marks as instructing and signs in as. The sign-in tests must not use them up. */
+const whiteToInstruct = () => drivers("g.key = 'white'", "u.first_name desc, u.last_name")[0];
+
 test.describe("sign-in codes cannot be found by guessing", () => {
   const latestCode = (email: string) => {
-    const [r] = sql(`select attempts, consumed_at is not null from otp_codes where email = '${q(email)}' order by created_at desc limit 1`);
-    return { attempts: Number(r?.[0] ?? -1), used: r?.[1] === "t" };
+    const [r] = sql(`select consumed_at is not null from otp_codes where email = '${q(email)}' order by created_at desc limit 1`);
+    return { used: r?.[0] === "t" };
   };
   const sessions = (userId: string) => count(`select count(*) from sessions where user_id = '${userId}'`);
   /**
@@ -158,7 +163,7 @@ test.describe("sign-in codes cannot be found by guessing", () => {
    * those tests pick), because these tests leave an address unable to sign in for the rest of the hour.
    */
   const fresh = () => {
-    const later = [drivers("g.key = 'white' and r.attends_day1")[0], drivers("g.key = 'blue'")[0]].filter(Boolean).map((p) => p.email);
+    const later = [drivers("g.key = 'white' and r.attends_day1")[0], drivers("g.key = 'blue'")[0], whiteToInstruct()].filter(Boolean).map((p) => p.email);
     return drivers(
       `not exists (select 1 from otp_codes o where o.email = u.email and o.created_at > now() - interval '61 minutes')
        and not exists (select 1 from instructor_assignments a where a.event_id = r.event_id and a.student_id = u.id)
@@ -185,39 +190,60 @@ test.describe("sign-in codes cannot be found by guessing", () => {
     return { code, wrong, guess };
   }
 
-  test("guesses that arrive together cannot share a code's five attempts, and a spent code refuses even the right answer", async ({ page }) => {
+  test("guesses that arrive together are each counted; after ten in an hour from one place the right code is refused there, but not from elsewhere", async ({ page }) => {
     const who = fresh()[0];
     test.skip(!who, "needs a driver who has not signed in with a code in the last hour");
     await clearOfWindowEnd(60);
     const before = sessions(who.id);
-    const { code, guess } = await wrongGuess(page, who.email);
-    expect(latestCode(who.email).attempts, "attempts after one wrong guess").toBe(1);
+    const { code, wrong, guess } = await wrongGuess(page, who.email);
 
-    // Eight more copies of that wrong guess, all at once. Each must use up one of the code's five attempts:
-    // if they could all read the count before any of them wrote it, the code would still have attempts left.
-    const answers = await Promise.all(Array.from({ length: 8 }, () => replay(page, guess)));
+    // Twelve more copies of that wrong guess, all at once. Each is counted before it is looked at: if
+    // they could all read the count before any of them wrote it, more than ten would be let through.
+    const answers = await Promise.all(Array.from({ length: 12 }, () => replay(page, guess)));
     for (const a of answers) expect(a.status(), "a refused guess is an ordinary answer, not an error").toBeLessThan(500);
-    expect(latestCode(who.email).attempts, "attempts counted against the code after nine guesses").toBe(5);
+    expect(count(`select count(*) from rate_limits where key like 'signin:try:pair:%' and count = 13`), "a count of exactly thirteen guesses for this person from this place").toBe(1);
     expect(sessions(who.id), "sessions opened by wrong guesses").toBe(before);
 
-    // The code is spent, so the right answer no longer opens anything.
+    // Over ten in the hour: from here even the right answer opens nothing.
     await page.getByLabel("Sign-in code").fill(code);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByText(/wrong or has expired|Too many attempts/)).toBeVisible();
-    await expect(page).toHaveURL(/\/login/);
-    expect(sessions(who.id), "sessions opened with a spent code").toBe(before);
-
-    // And the address itself is now held to ten guesses an hour, whatever code they are aimed at.
-    const more = await Promise.all(Array.from({ length: 4 }, () => replay(page, guess)));
-    for (const a of more) expect(a.status()).toBeLessThan(500);
-    await Promise.all([posted(page), page.getByRole("button", { name: "Send a new code" }).click()]);
-    const notice = page.getByText(/Your code is/);
-    await expect(notice).not.toContainText(code);
-    await page.getByLabel("Sign-in code").fill(((await notice.textContent()) ?? "").match(/\d{6}/)?.[0] ?? "");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByText("Too many attempts. Wait a while, then send a new code.")).toBeVisible();
-    expect(sessions(who.id), "sessions opened after the hourly limit").toBe(before);
-    expect(latestCode(who.email).attempts, "a guess over the limit is not even looked at").toBe(0);
+    await expect(page).toHaveURL(/\/login/);
+    expect(sessions(who.id), "sessions opened from the place that did the guessing").toBe(before);
+    expect(latestCode(who.email).used, "the code is still unused").toBe(false);
+
+    // The count is kept per person per place, so a stranger's guessing does not lock the member out:
+    // the same code, entered from another network address, signs them in.
+    const elsewhere: Captured = {
+      ...guess,
+      body: Buffer.from(guess.body.toString("latin1").split(wrong).join(code), "latin1"),
+      headers: { ...guess.headers, "x-forwarded-for": "203.0.113.77" },
+    };
+    expect((await replay(page, elsewhere)).status()).toBeLessThan(500);
+    expect(sessions(who.id) - before, "a session for the right code entered from another address").toBe(1);
+    expect(latestCode(who.email).used, "the code is used up").toBe(true);
+  });
+
+  test("a code that somebody else asks for does not cancel the one the member already has", async ({ page }) => {
+    const who = fresh()[0];
+    test.skip(!who, "needs a driver who has not signed in with a code in the last hour");
+    const before = sessions(who.id);
+    await page.goto("/login");
+    await page.getByLabel("Email").fill(who.email);
+    const ask = await captureAction(page, () => page.getByRole("button", { name: /Email me a code/ }).click());
+    const notice = page.getByText(/Your code is/);
+    await expect(notice).toBeVisible();
+    const code = ((await notice.textContent()) ?? "").match(/\d{6}/)?.[0] ?? "";
+
+    // Somebody else, somewhere else, asks for a code for the same address.
+    expect((await replay(page, { ...ask, headers: { ...ask.headers, "x-forwarded-for": "203.0.113.88" } })).status()).toBeLessThan(500);
+    expect(count(`select count(*) from otp_codes where email = '${q(who.email)}' and consumed_at is null and expires_at > now()`), "live codes for the address").toBe(2);
+
+    // The member's own code, now the older of the two, still signs them in.
+    await page.getByLabel("Sign-in code").fill(code);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL("**/home", { timeout: 30_000 });
+    expect(sessions(who.id) - before, "sessions opened by the member's own code").toBe(1);
   });
 
   test("the right code opens one session, even when it is sent twice at once", async ({ page }) => {
@@ -361,8 +387,9 @@ test.describe("schedule changes on the day", () => {
     await form.getByLabel("Title").fill("");
     await form.getByRole("checkbox", { name: NOTIFY }).check();
     await form.getByRole("button", { name: "Save changes" }).click();
-    const green = audience("g.key = 'green'");
-    const white = audience("g.key = 'white'");
+    // The session is on the first day, so the alerts go to the people who are there that day.
+    const green = audience("g.key = 'green' and r.attends_day1");
+    const white = audience("g.key = 'white' and r.attends_day1");
     await expect(toast(page, `Schedule updated, and ${plural(green.length + white.length, "person", "people")} alerted`)).toBeVisible();
     expect(myItem()?.title).toBe("White");
 
@@ -1034,8 +1061,9 @@ test.describe("the wording someone signed is kept", () => {
 test.describe("instructing at one event", () => {
   test("a driver marked as instructing at this event gets the instructor screens and sees the student paired with them", async ({ browser, problems, asEmail }) => {
     const e = event();
-    // A White driver with no instructor role, whom no earlier test has asked a code for.
-    const who = drivers(`g.key = 'white' and not exists (select 1 from otp_codes o where o.email = u.email and o.created_at > now() - interval '61 minutes')`, "u.first_name desc, u.last_name")[0];
+    // A White driver with no instructor role. The sign-in tests leave this one alone, so signing in
+    // as them here is within the limits.
+    const who = whiteToInstruct();
     expect(who, "a White driver who is not an instructor").toBeTruthy();
     const student = drivers("g.key = 'green' and r.attends_day1", "u.first_name, u.last_name")[0];
     expect(student, "a Green driver").toBeTruthy();
@@ -1245,6 +1273,18 @@ test.describe("a draft event is the administrators' business only", () => {
       await expect(toast(admin, `${driver.name} added to the roster`)).toBeVisible();
       expect(count(`select count(*) from registrations where event_id = '${draftId()}' and user_id = '${driver.id}'`)).toBe(1);
 
+      // Shortening the draft to one day would strand the second day's sessions, so it is refused.
+      await go(admin, "/admin/events");
+      await card(admin, DRAFT).getByRole("button", { name: "Edit" }).click();
+      await sheet(admin).getByLabel("Last day").fill(plus(e.end, 90));
+      await sheet(admin).getByRole("button", { name: "Save event" }).click();
+      await expect(sheet(admin).getByText(/^\d+ schedule items are on \w+day, which the new dates leave out\. Move or delete them in the schedule editor first, then change the dates\.$/)).toBeVisible();
+      expect(val(`select end_date from events where id = '${draftId()}'`), "the draft's last day").toBe(plus(e.end, 91));
+      await admin.keyboard.press("Escape");
+
+      const live = async () => ((await (await page.context().request.get("/api/live")).json()) as { v: number }).v;
+      const versionBefore = await live();
+
       await go(admin, "/admin/schedule");
       await expect(admin.getByText("This event is a draft")).toBeVisible();
       // The editor does not offer an alert it would not send.
@@ -1257,11 +1297,70 @@ test.describe("a draft event is the administrators' business only", () => {
       await expect(meeting.getByText("Cancelled", { exact: true })).toBeVisible();
       expect(count(`select count(*) from announcements where event_id = '${draftId()}'`), "announcements about the draft").toBe(0);
       expect(count(`select count(*) from notifications where event_id = '${draftId()}'`), "alerts about the draft").toBe(0);
+      // Nor does a driver's open app reload for it: the version it watches is its own event's.
+      expect(await live(), "the schedule version a driver's app is watching").toBe(versionBefore);
     } finally {
       // The season's event is put back as it was. The draft is left for the sandbox to throw away.
       sql(`update events set status = 'published' where id = '${e.id}'`);
       await ctx.close();
     }
+  });
+});
+
+test.describe("hardening that has no screen of its own", () => {
+  test("every page forbids framing and sniffing, and the shop's page never passes its address on", async ({ page }) => {
+    const login = await page.context().request.get("/login");
+    const h = login.headers();
+    expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(h["x-frame-options"]).toBe("DENY");
+    expect(h["x-content-type-options"]).toBe("nosniff");
+    expect(h["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(h["strict-transport-security"]).toContain("max-age=");
+    expect(h["permissions-policy"]).toContain("camera=()");
+    // The shop's link is its credential and sits in the address.
+    const shop = await page.context().request.get("/tech/not-a-real-link");
+    expect(shop.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(shop.headers()["x-frame-options"]).toBe("DENY");
+  });
+
+  test("an instructor's schedule counts a student only on the days that student attends", () => {
+    const SAT = "2026-11-21";
+    const SUN = "2026-11-22";
+    const session = (day: string) => ({ id: day, day, startMin: 600, endMin: 625, kind: "track", title: "Green", location: null, audience: "groups", groupIds: ["green"], groupParts: {}, note: null, cancelled: false, movedFromDay: null, movedFromMin: null });
+    const lens = (days?: string[]) => ({ groupId: "red", solo: true, instructing: true, students: [{ groupId: "green", solo: false, firstName: "Holly", days }] });
+    // Holly comes on Saturday only: her instructor has her session on Saturday and nothing of hers on Sunday.
+    expect(relevance(session(SAT), lens([SAT]))).toBe("student");
+    expect(relevance(session(SUN), lens([SAT]))).toBeNull();
+    expect(studentsIn(session(SAT), lens([SAT]))).toBe("Holly");
+    // With no days given, the student counts every day, as before.
+    expect(relevance(session(SUN), lens())).toBe("student");
+  });
+
+  test("deleting a session that has yet to run tells the people in it, as cancelling it would", async ({ browser, problems }) => {
+    const e = event();
+    const note = `UAT ${T} deleted session`;
+    const { ctx, page } = await office(browser, problems);
+    // Late on the last day, so on any day the tests run it has not happened yet or is today's last item.
+    await go(page, `/admin/schedule?day=${e.end}`);
+    await page.getByRole("button", { name: "Add item" }).click();
+    const form = sheet(page);
+    await form.getByLabel("Starts").fill("23:30");
+    await form.getByLabel("Ends").fill("23:50");
+    await pick(form.getByRole("checkbox", { name: "Black", exact: true }));
+    await form.getByLabel("Note").fill(note);
+    await form.getByRole("checkbox", { name: NOTIFY }).uncheck();
+    await form.getByRole("button", { name: "Add to schedule" }).click();
+    await expect(toast(page, "Added to the schedule")).toBeVisible();
+
+    await page.getByRole("listitem").filter({ hasText: note }).filter({ visible: true }).getByRole("button", { name: /^Edit / }).click();
+    await sheet(page).getByRole("button", { name: "Delete" }).click();
+    await expect(toast(page, "Removed from the schedule and announced")).toBeVisible();
+    expect(count(`select count(*) from schedule_items where event_id = '${e.id}' and note = '${q(note)}'`)).toBe(0);
+    // Black's drivers who are there that day are told, and nobody else.
+    const told = sentAlert("Cancelled: Black, 11:30 PM", "11:30 PM Black session will not run.");
+    expect(told, "an alert about the deleted session").not.toBeNull();
+    expect(told!.to).toEqual(audience("g.key = 'black' and r.attends_day2"));
+    await ctx.close();
   });
 });
 

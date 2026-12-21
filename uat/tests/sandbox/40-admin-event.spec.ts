@@ -1094,7 +1094,8 @@ test.describe("schedule editor", () => {
 
     const told = sentAlert("Schedule running 10 minutes later", "Everything from 9:25 PM on Sunday moves 10 minutes later. Track is being dried after the shower. Your times in the app are already updated.");
     expect(told, "an alert about the delay").not.toBeNull();
-    expect(told!.to).toEqual(audience("true"));
+    // It is about Sunday, so it goes to the people who are there on Sunday.
+    expect(told!.to).toEqual(audience("r.attends_day2"));
     // Even a Green driver, who is not in the session that moved, is told.
     const green = drivers("g.key = 'green'")[0];
     const greenPage = await asEmail(green.email);
@@ -1191,11 +1192,11 @@ test.describe("schedule editor", () => {
     const infoNote = `UAT ${T} information`;
     await add("Every driver", "Meeting", `UAT ${T} closing meeting`, "22:10", "22:20", everyoneNote);
     await expect(editorRow(page, everyoneNote)).toContainText("Meeting · Every driver");
-    expect(sentAlert("Schedule change", `Added: UAT ${T} closing meeting, Sunday 10:10 PM to 10:20 PM.`)?.to).toEqual(audience("true"));
+    expect(sentAlert("Schedule change", `Added: UAT ${T} closing meeting, Sunday 10:10 PM to 10:20 PM.`)?.to).toEqual(audience("r.attends_day2"));
 
     await add("Instructors", "Meeting", `UAT ${T} instructor debrief`, "22:20", "22:30", instructorNote);
     await expect(editorRow(page, instructorNote)).toContainText("Meeting · Instructors");
-    expect(sentAlert("Schedule change", `Added: UAT ${T} instructor debrief, Sunday 10:20 PM to 10:30 PM.`)?.to).toEqual(audience("r.is_instructor"));
+    expect(sentAlert("Schedule change", `Added: UAT ${T} instructor debrief, Sunday 10:20 PM to 10:30 PM.`)?.to).toEqual(audience("r.is_instructor and r.attends_day2"));
 
     // "Information only" appears on the schedule but alerts nobody, even with the box ticked.
     const before = announcements();
@@ -1217,19 +1218,23 @@ test.describe("schedule editor", () => {
     await go(rosalind, `/schedule?day=${e.end}`);
     await expect(dayColumn(rosalind, "Sunday").getByRole("listitem").filter({ hasText: instructorNote }).getByText("You", { exact: true })).toBeVisible();
 
-    // Delete everything this file added. Nobody is alerted about a deletion.
-    const quiet = announcements();
+    // Delete everything this file added. Taking a session that has yet to run off a published schedule
+    // is a cancellation to the people in it, so they are told; an item that is for nobody, is already
+    // cancelled or is over goes quietly.
     for (const note of [everyoneNote, instructorNote, infoNote, NOTE]) {
       await go(page, `/admin/schedule?day=${e.end}`);
-      if (!count(`select count(*) from schedule_items where event_id = '${e.id}' and note = '${q(note)}'`)) continue;
+      const [item] = sql(`select title, audience, cancelled, start_min from schedule_items where event_id = '${e.id}' and note = '${q(note)}'`);
+      if (!item) continue;
+      const quiet = announcements();
       await editorRow(page, note).getByRole("button", { name: /^Edit / }).click();
       const asked = nextConfirm(page);
       await sheet(page).getByRole("button", { name: "Delete" }).click();
-      await expect(toast(page, "Removed from the schedule")).toBeVisible();
-      expect(asked.text).toMatch(/^Remove “.+” from the schedule\? Use Cancel instead if drivers should be told it is off\.$/);
+      await expect(toast(page, /^Removed from the schedule( and announced)?$/)).toBeVisible();
+      expect(asked.text).toMatch(/^Remove “.+” from the schedule\? (If it has not run yet, the people in it are told it is off\.|Nobody is alerted\.)$/);
       await expect(editorRow(page, note)).toHaveCount(0);
+      if (item[1] === "none" || item[2] === "t") expect(announcements(), `alerts after deleting “${item[0]}”, which is for nobody or already cancelled`).toBe(quiet);
+      else expect(announcements() - quiet, `alerts after deleting “${item[0]}”`).toBeLessThanOrEqual(1);
     }
-    expect(announcements()).toBe(quiet);
     await go(greenPage, `/schedule?day=${e.end}`);
     await expect(dayColumn(greenPage, "Sunday")).not.toContainText(`UAT ${T}`);
     expect(count(`select count(*) from schedule_items where event_id = '${e.id}' and note like 'UAT ${q(T)}%'`)).toBe(0);

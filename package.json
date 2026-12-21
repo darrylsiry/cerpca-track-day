@@ -14,18 +14,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.5.16",
-    "@vercel/blob": "^2.9.0",
-    "clsx": "^2.1.1",
-    "drizzle-orm": "^0.45.4",
-    "lucide-react": "^1.73.0",
+    "@electric-sql/pglite": "0.5.16",
+    "@vercel/blob": "2.9.0",
+    "clsx": "2.1.1",
+    "drizzle-orm": "0.45.4",
+    "lucide-react": "1.73.0",
     "next": "16.4.6",
-    "pg": "^8.23.1",
+    "pg": "8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "tailwind-merge": "^3.7.0",
-    "web-push": "^4.0.0",
-    "zod": "^4.6.7"
+    "tailwind-merge": "3.7.0",
+    "web-push": "4.0.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
@@ -41,5 +41,11 @@
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.15",
     "typescript": "^5"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "@vercel/cli-config": {
+      "zod": "$zod"
+    }
   }
 }

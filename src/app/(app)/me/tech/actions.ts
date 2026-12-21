@@ -1,6 +1,6 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { getDb, schema as s } from "@/db";
@@ -13,14 +13,14 @@ import { demoMode, requireEvent } from "@/server/auth";
 import { channelStatus, notifyUsers, sendEmail } from "@/server/notify";
 import { deleteUpload, saveUpload, UPLOAD_TYPES } from "@/server/storage";
 import { adminUserIds, carLabel, getInspection, listShops, newShopToken, publicOrigin, SHOP_LINK_DAYS } from "@/server/tech";
-import { asFailure, fail, ok, str } from "@/server/util";
+import { asFailure, fail, ok, str, UserFacingError } from "@/server/util";
 
 const LOCKED = ["submitted", "approved"];
 const LOCKED_MESSAGE = "This form has been submitted. If something needs to change, ask the tech team to send it back to you.";
 
 async function driverContext() {
   const v = await requireEvent();
-  if (!v.registration) throw new Error("You are not on the roster for this event, so there is no tech form to fill in.");
+  if (!v.registration) throw new UserFacingError("You are not on the roster for this event, so there is no tech form to fill in.");
   const insp = await getInspection(v.event.id, v.user.id);
   return { v, insp };
 }
@@ -293,10 +293,17 @@ export async function signAndSubmit(_prev: ActionResult | null, fd: FormData): P
 
     const now = new Date();
     const db = await getDb();
-    await db
+    // Claimed by the statement itself: a second submit, or one that arrives after the form has moved
+    // on, changes nothing and does not alert the tech team again.
+    const [submitted] = await db
       .update(s.techInspections)
       .set({ status: "submitted", driverSignedName: name, driverSignature: signature, driverSignedAt: now, submittedAt: now, reviewedById: null, reviewedAt: null, reviewNote: null, updatedAt: now })
-      .where(eq(s.techInspections.id, insp.id));
+      .where(and(eq(s.techInspections.id, insp.id), eq(s.techInspections.status, insp.status)))
+      .returning({ id: s.techInspections.id });
+    if (!submitted) {
+      refresh();
+      return fail("This form changed while you were signing it. Check it and sign again.");
+    }
 
     await notifyUsers({
       userIds: await adminUserIds(v.org.id),

@@ -16,11 +16,29 @@ import type { Channel } from "@/lib/types";
 
 export type DeliveryStatus = "sent" | "simulated" | "failed";
 
+/**
+ * In demo mode the people are sample data with made-up addresses and phone
+ * numbers. Sending them real email and texts costs money and harms the sender's
+ * standing with the provider, so while DEMO_MODE=1 those two channels are
+ * recorded and not sent, whatever keys are set. DEMO_SENDS=1 lifts that, for a
+ * demonstration to real addresses. Push is not held: it only ever reaches a
+ * device somebody turned it on for.
+ */
+const demoHold = () => process.env.DEMO_MODE === "1" && process.env.DEMO_SENDS !== "1";
+
+/**
+ * Which channels will really send. `held` names the ones that are connected
+ * but held back because demo mode is on.
+ */
 export function channelStatus() {
+  const email = Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+  const sms = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM);
+  const hold = demoHold();
   return {
-    email: Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
-    sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM),
+    email: email && !hold,
+    sms: sms && !hold,
     push: Boolean(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
+    held: { email: email && hold, sms: sms && hold },
   };
 }
 

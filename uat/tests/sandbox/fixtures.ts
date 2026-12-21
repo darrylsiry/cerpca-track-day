@@ -24,7 +24,7 @@ export const PEOPLE = {
 export type Who = keyof typeof PEOPLE;
 
 /** The secret scripts/uat.sh gives the sandbox for /api/cron/*. It protects nothing real. */
-export const CRON_SECRET = "uat-sandbox-cron-secret";
+export const CRON_SECRET = "uat-sandbox-cron-secret-protects-nothing-real";
 
 /** A tag fixed for the whole run (see playwright.config.ts), for records that later tests look up. */
 export const T = process.env.UAT_TAG ?? "local";

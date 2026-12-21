@@ -21,7 +21,7 @@ import {
   newShopToken,
   publicOrigin,
 } from "@/server/tech";
-import { asFailure, bool, fail, ok, str } from "@/server/util";
+import { asFailure, bool, fail, ok, str, UserFacingError } from "@/server/util";
 
 /** Load a tech form and make sure it belongs to this administrator's region. */
 async function adminInspection(id: string) {
@@ -33,7 +33,7 @@ async function adminInspection(id: string) {
     .innerJoin(s.events, eq(s.events.id, s.techInspections.eventId))
     .where(and(eq(s.techInspections.id, id), eq(s.events.orgId, v.org.id)))
     .limit(1);
-  if (!row) throw new Error("That tech form could not be found.");
+  if (!row) throw new UserFacingError("That tech form could not be found.");
   return { v, db, insp: row.insp, event: row.event };
 }
 
@@ -331,7 +331,7 @@ async function gridRow(
     (r) => r.user.id === userId,
   );
   if (!person)
-    throw new Error("That driver is not on the roster for this event.");
+    throw new UserFacingError("That driver is not on the roster for this event.");
   const [created] = await db
     .insert(s.techInspections)
     .values({

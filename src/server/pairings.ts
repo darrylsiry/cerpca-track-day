@@ -62,8 +62,15 @@ export async function endPairings(
       .from(s.registrations)
       .innerJoin(s.runGroups, eq(s.runGroups.id, s.registrations.runGroupId))
       .where(and(eq(s.registrations.eventId, eventId), inArray(s.registrations.userId, studentIds), ne(s.registrations.status, "cancelled")));
-    const needs = regs.filter((r) => instructorNeed(r.policy, r.reg) !== null).map((r) => r.reg.userId);
-    const solo = regs.filter((r) => instructorNeed(r.policy, r.reg) === null).map((r) => r.reg.userId);
+    // Only a driver who must have an instructor in the car is told not to go out. A solo driver who
+    // asked for a ride-along, or was given a check-in, has lost a session with an instructor, not
+    // their right to drive.
+    const must = (r: (typeof regs)[number]) => {
+      const need = instructorNeed(r.policy, r.reg);
+      return need === "required" || need === "instructed";
+    };
+    const needs = regs.filter(must).map((r) => r.reg.userId);
+    const solo = regs.filter((r) => !must(r)).map((r) => r.reg.userId);
     needInstructor = needs.length;
     const channels: Channel[] = ["inapp", "push"];
     const base = { title: `${name} is no longer your instructor`, href: "/home", kind: "assignment", eventId, channels };

@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb, schema as s } from "@/db";
 import type { User } from "@/db/schema";
 import { sendEmail } from "./notify";
+import { UserFacingError } from "./util";
 
 /*
  * Who an administrator may act on. A region's administrators manage that
@@ -23,7 +24,7 @@ export async function isMember(orgId: string, userId: string): Promise<boolean> 
 
 /** Throws unless the person is one of the region's members. */
 export async function requireMember(orgId: string, userId: string): Promise<void> {
-  if (!(await isMember(orgId, userId))) throw new Error("That person is not a member of this region.");
+  if (!(await isMember(orgId, userId))) throw new UserFacingError("That person is not a member of this region.");
 }
 
 /**

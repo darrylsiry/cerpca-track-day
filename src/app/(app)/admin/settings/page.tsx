@@ -14,6 +14,7 @@ import { fullName } from "@/lib/cn";
 import { demoMode, requireAdmin } from "@/server/auth";
 import { channelStatus } from "@/server/notify";
 import { GroupSheet, RegionForm } from "./forms";
+import { cronSecretState } from "@/server/cron";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -54,13 +55,17 @@ export default screen(async function SettingsPage() {
       "Email",
       status.email,
       "Connected through Resend",
-      "Not connected: emails are logged, not sent",
+      status.held.email
+        ? "Connected, but held while demo mode is on: emails to the sample people are logged, not sent"
+        : "Not connected: emails are logged, not sent",
     ],
     [
       "Text messages",
       status.sms,
       "Connected through Twilio",
-      "Not connected: texts are logged, not sent",
+      status.held.sms
+        ? "Connected, but held while demo mode is on: texts to the sample people are logged, not sent"
+        : "Not connected: texts are logged, not sent",
     ],
     [
       "Push notifications",
@@ -70,9 +75,11 @@ export default screen(async function SettingsPage() {
     ],
     [
       "Reminder job",
-      Boolean(process.env.CRON_SECRET),
+      cronSecretState() === "ok",
       "Protected by CRON_SECRET",
-      "CRON_SECRET is not set",
+      cronSecretState() === "weak"
+        ? "CRON_SECRET is a placeholder or too short, so reminders will not run. Generate one with: openssl rand -hex 32"
+        : "CRON_SECRET is not set",
     ],
   ];
 

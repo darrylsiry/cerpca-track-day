@@ -213,7 +213,11 @@ function ItemForm({
         {item ? (
           <ActionButton
             action={deleteItem.bind(null, item.id)}
-            confirm={`Remove “${item.title}” from the schedule? Use Cancel instead if drivers should be told it is off.`}
+            confirm={
+              published && !item.cancelled
+                ? `Remove “${item.title}” from the schedule? If it has not run yet, the people in it are told it is off.`
+                : `Remove “${item.title}” from the schedule? Nobody is alerted.`
+            }
             variant="ghost"
             className="text-bad"
           >

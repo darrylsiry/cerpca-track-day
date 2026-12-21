@@ -20,6 +20,9 @@ export const partName = (name: string, part?: GroupPart | null) => (part ? `${na
 /** How a driver's place in their run group reads on its own: "Blue (Solo)", "Blue (Instructed)", "White". */
 export const drivingGroupName = (group: { name: string; split: boolean }, solo: boolean) => (group.split ? `${group.name} (${solo ? "Solo" : "Instructed"})` : group.name);
 
+/** Whether one of the viewer's students is in an item: in its run groups, and at the event that day. */
+const studentIn = (item: ScheduleEntry, st: ScheduleLens["students"][number]) => inItem(item, st.groupId, st.solo) && (!st.days || st.days.includes(item.day));
+
 /** Why a schedule item matters to the person looking at it. */
 export type Relevance = "mine" | "student" | null;
 
@@ -31,7 +34,7 @@ export type ScheduleLens = {
   /** Instructing at this event: instructor meetings apply. */
   instructing: boolean;
   /** The viewer's assigned students. */
-  students: { groupId: string; solo: boolean; firstName: string }[];
+  students: { groupId: string; solo: boolean; firstName: string; /** The event days this student attends (all, when not given). */ days?: string[] }[];
   /** Which event days the viewer attends (all, when not registered). */
   days?: string[];
 };
@@ -47,14 +50,14 @@ export function relevance(item: ScheduleEntry, lens: ScheduleLens, opts: { inclu
   if (item.audience === "instructors") return lens.instructing ? "mine" : null;
   if (item.audience === "groups") {
     if (inItem(item, lens.groupId, lens.solo)) return "mine";
-    if (item.kind === "track" && lens.students.some((st) => inItem(item, st.groupId, st.solo))) return "student";
+    if (item.kind === "track" && lens.students.some((st) => studentIn(item, st))) return "student";
   }
   return null;
 }
 
 /** First names of the viewer's students who are in an item, for "With Owen and Tessa". */
 export function studentsIn(item: ScheduleEntry, lens: ScheduleLens): string {
-  const names = lens.students.filter((st) => inItem(item, st.groupId, st.solo)).map((st) => st.firstName);
+  const names = lens.students.filter((st) => studentIn(item, st)).map((st) => st.firstName);
   if (!names.length) return "your student";
   return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }

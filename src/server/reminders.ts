@@ -4,6 +4,7 @@ import { inItem } from "@/lib/schedule";
 import { clock, eachDay, zoned } from "@/lib/time";
 import type { Channel } from "@/lib/types";
 import { notifyUsers } from "./notify";
+import { onRoster } from "./roster";
 
 /*
  * Session reminders: "your run group is on track in 15 / 10 / 5 minutes".
@@ -62,7 +63,8 @@ export async function runReminders(
         .where(
           and(
             eq(s.registrations.eventId, event.id),
-            eq(s.registrations.status, "confirmed"),
+            // Everyone on the roster, as for announcements and schedule alerts (see ./roster).
+            onRoster(),
           ),
         )
     ).filter((r) =>
@@ -89,92 +91,102 @@ export async function runReminders(
         .onConflictDoNothing()
         .returning({ id: s.reminderSends.id });
       if (!claimed.length) continue; // already sent for this window
+      try {
 
-      const drivers =
-        item.audience === "all"
-          ? regs
-          : item.audience === "instructors"
-            ? regs.filter((r) => r.isInstructor)
-            : regs.filter((r) =>
-                inItem(
-                  { groupIds: item.groupIds, groupParts: item.groupParts ?? {} },
-                  r.runGroupId,
-                  r.solo,
+        const drivers =
+          item.audience === "all"
+            ? regs
+            : item.audience === "instructors"
+              ? regs.filter((r) => r.isInstructor)
+              : regs.filter((r) =>
+                  inItem(
+                    { groupIds: item.groupIds, groupParts: item.groupParts ?? {} },
+                    r.runGroupId,
+                    r.solo,
+                  ),
+                );
+        const driverIds = drivers.map((r) => r.userId);
+        const studentSet = new Set(driverIds);
+        const instructorIds =
+          item.kind === "track" && item.audience === "groups"
+            ? [
+                ...new Set(
+                  assignments
+                    .filter((a) => studentSet.has(a.studentId))
+                    .map((a) => a.instructorId),
                 ),
-              );
-      const driverIds = drivers.map((r) => r.userId);
-      const studentSet = new Set(driverIds);
-      const instructorIds =
-        item.kind === "track" && item.audience === "groups"
-          ? [
-              ...new Set(
-                assignments
-                  .filter((a) => studentSet.has(a.studentId))
-                  .map((a) => a.instructorId),
+              ].filter(
+                (id) =>
+                  !studentSet.has(id) &&
+                  regs.some((r) => r.userId === id && r.isInstructor),
+              )
+            : [];
+
+        const href = `/schedule?day=${item.day}#${item.id}`;
+        const all = [...driverIds, ...instructorIds];
+        // Keep the inbox to one live reminder per session: the newer one replaces the older.
+        if (all.length)
+          await db
+            .delete(s.notifications)
+            .where(
+              and(
+                eq(s.notifications.kind, "reminder"),
+                eq(s.notifications.href, href),
+                inArray(s.notifications.userId, all),
               ),
-            ].filter(
-              (id) =>
-                !studentSet.has(id) &&
-                regs.some((r) => r.userId === id && r.isInstructor),
-            )
-          : [];
+            );
 
-      const href = `/schedule?day=${item.day}#${item.id}`;
-      const all = [...driverIds, ...instructorIds];
-      // Keep the inbox to one live reminder per session: the newer one replaces the older.
-      if (all.length)
+        const at = clock(item.startMin);
+        const where =
+          item.location ?? (item.kind === "track" ? "the grid" : null);
+        const channels: Channel[] = ["inapp", "push", "sms"];
+        const base = {
+          href,
+          kind: "reminder",
+          eventId: event.id,
+          channels,
+          urgent: minutesUntil <= 5,
+        };
+        if (driverIds.length) {
+          const res = await notifyUsers({
+            ...base,
+            userIds: driverIds,
+            title:
+              item.kind === "track"
+                ? `${item.title}: on track in ${minutesUntil} min`
+                : `${item.title} in ${minutesUntil} min`,
+            body:
+              item.kind === "track"
+                ? minutesUntil <= 5
+                  ? `You go out at ${at}. Be on the grid now.`
+                  : `You go out at ${at}. Get your car to the grid.`
+                : `Starts at ${at}${where ? ` at ${where}` : ""}.`,
+          });
+          recipients += res.recipients;
+        }
+        if (instructorIds.length) {
+          const res = await notifyUsers({
+            ...base,
+            userIds: instructorIds,
+            title: `Your student is on track in ${minutesUntil} min`,
+            body: `${item.title} goes out at ${at}. Meet your student at the grid.`,
+          });
+          recipients += res.recipients;
+        }
         await db
-          .delete(s.notifications)
-          .where(
-            and(
-              eq(s.notifications.kind, "reminder"),
-              eq(s.notifications.href, href),
-              inArray(s.notifications.userId, all),
-            ),
-          );
-
-      const at = clock(item.startMin);
-      const where =
-        item.location ?? (item.kind === "track" ? "the grid" : null);
-      const channels: Channel[] = ["inapp", "push", "sms"];
-      const base = {
-        href,
-        kind: "reminder",
-        eventId: event.id,
-        channels,
-        urgent: minutesUntil <= 5,
-      };
-      if (driverIds.length) {
-        const res = await notifyUsers({
-          ...base,
-          userIds: driverIds,
-          title:
-            item.kind === "track"
-              ? `${item.title}: on track in ${minutesUntil} min`
-              : `${item.title} in ${minutesUntil} min`,
-          body:
-            item.kind === "track"
-              ? minutesUntil <= 5
-                ? `You go out at ${at}. Be on the grid now.`
-                : `You go out at ${at}. Get your car to the grid.`
-              : `Starts at ${at}${where ? ` at ${where}` : ""}.`,
-        });
-        recipients += res.recipients;
+          .update(s.reminderSends)
+          .set({ recipients: all.length })
+          .where(eq(s.reminderSends.id, claimed[0].id));
+        reminders += 1;
+      } catch (err) {
+        // The window was claimed before anything was sent. Give it back, so the run a minute from now
+        // tries again; otherwise this reminder would simply never arrive.
+        console.error("[reminders] sending failed, will retry:", err instanceof Error ? err.message.split("\n")[0] : err);
+        await db
+          .delete(s.reminderSends)
+          .where(eq(s.reminderSends.id, claimed[0].id))
+          .catch(() => {});
       }
-      if (instructorIds.length) {
-        const res = await notifyUsers({
-          ...base,
-          userIds: instructorIds,
-          title: `Your student is on track in ${minutesUntil} min`,
-          body: `${item.title} goes out at ${at}. Meet your student at the grid.`,
-        });
-        recipients += res.recipients;
-      }
-      await db
-        .update(s.reminderSends)
-        .set({ recipients: all.length })
-        .where(eq(s.reminderSends.id, claimed[0].id));
-      reminders += 1;
     }
   }
   return { events: live, reminders, recipients };

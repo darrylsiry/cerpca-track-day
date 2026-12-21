@@ -13,12 +13,12 @@ npm run dev
 
 Open http://localhost:3000 (or the port the terminal prints). There is nothing else to set up: with no `DATABASE_URL`, the app uses PGlite (real Postgres compiled to WebAssembly) stored in `./.data/pglite`, and creates and seeds itself on first start.
 
-The seed is a demo CERPCA event that is always "this weekend", with 42 fictional people. The sign-in screen lists sample accounts (administrator, tech chief, instructor, Green, Blue and White drivers). Because `DEMO_MODE=1` in `.env.local`, a strip at the top lets you move the app's clock to any moment of the weekend, so you can see the live board at 9:58 on Saturday whatever the real time is.
+The seed is a demo CERPCA event that is always "this weekend", with 42 fictional people. The sign-in screen lists sample accounts (administrator, tech chief, instructor, Green, Blue and White drivers). With `DEMO_MODE=1` in `.env.local` (copy `.env.example` and set it; the example ships with it empty so it is safe to copy to a server), a strip at the top lets you move the app's clock to any moment of the weekend, so you can see the live board at 9:58 on Saturday whatever the real time is.
 
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the app. In development a timer also sends session reminders once a minute. |
-| `npm run build` / `npm start` | Production build and server. |
+| `npm run build` / `npm start` | Production build and server. A production server refuses to start without `DATABASE_URL`; to run one on the built-in database, set `PGLITE_DIR=.data/pglite`. |
 | `npm run typecheck` / `npm run lint` | Type and lint checks. |
 | `npm run db:reset` | Delete the local database. Stop the dev server first; it is rebuilt on next start. |
 | `npm run db:generate` | After editing `src/db/schema.ts`, write a new SQL migration into `drizzle/`. |
@@ -59,10 +59,10 @@ PGlite allows one process at a time. Do not run the `db:*` scripts while the dev
 - **Next.js 16** (App Router, React 19, Server Components and Server Actions) with Cache Components on. Every screen behind sign-in is rendered at request time and streamed; `screen()` in `src/components/shell/skeleton.tsx` is the wrapper each page uses.
 - **Postgres** through **Drizzle ORM**. One schema (`src/db/schema.ts`), two drivers: PGlite locally, `pg` against a hosted database in production.
 - **Tailwind CSS 4**. Design tokens and the few custom utilities are in `src/app/globals.css`; shared components are in `src/components/`.
-- **Sign-in** by one-time email code. Sessions are rows in the database, referenced by an HTTP-only cookie (`src/server/auth.ts`). There are no passwords. A code allows five guesses, an address ten guesses an hour and five codes a quarter hour, each counted in a single statement (`src/server/rate-limit.ts`).
+- **Sign-in** by one-time email code. Sessions are rows in the database, referenced by an HTTP-only cookie (`src/server/auth.ts`). There are no passwords. Guesses and code requests are counted in one statement each, per person per network address (ten guesses an hour, five codes a quarter hour), with a ceiling three times that across all addresses and a generous limit per address. Any of an address's three newest unused codes is accepted, so a stranger can neither guess a code nor lock a member out by asking for new ones. Administrators are alerted when the ceiling is reached.
 - **Live updates** by polling: open apps ask `/api/live` every 20 seconds and re-render when the schedule, announcements or inbox changed.
 - **Reminders**: `src/server/reminders.ts`, run every minute by Vercel Cron (`vercel.json`) or the development timer (`src/instrumentation.ts`).
-- **Notifications**: `src/server/notify.ts` sends in-app alerts always, and email (Resend), text (Twilio) and web push when their keys are present. Without keys, sends are recorded as "simulated" in the delivery log.
+- **Notifications**: `src/server/notify.ts` sends in-app alerts always, and email (Resend), text (Twilio) and web push when their keys are present. Without keys, sends are recorded as "simulated" in the delivery log. In demo mode email and text are simulated even with keys set, because the sample people's addresses are made up; `DEMO_SENDS=1` lifts that.
 
 ```
 src/
@@ -104,6 +104,7 @@ The app is a good fit for Vercel. It needs these pieces around it:
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob for uploads. |
 | `BLOB_ACCESS` | `private` when the Blob store is a private one (recommended). Unset for a public store. |
 | `DEMO_MODE` | `1` shows sample accounts and the simulated clock. Development and demos only. |
+| `DEMO_SENDS` | `1` lets demo mode really send email and texts. Leave unset unless the demo uses real addresses. |
 
 ### The live demo
 

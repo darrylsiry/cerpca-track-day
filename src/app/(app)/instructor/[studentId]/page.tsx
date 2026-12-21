@@ -22,7 +22,7 @@ import { dateOnly, dateTime } from "@/lib/time";
 import { usersByIds } from "@/server/admin";
 import { requireInstructor } from "@/server/auth";
 import { isAssigned, nextGroup, sessionOptions } from "@/server/instruction";
-import { getPeople, getSchedule } from "@/server/queries";
+import { attendedDays, getPeople, getSchedule } from "@/server/queries";
 import { deleteSessionLog } from "../actions";
 import { LogSessionSheet, PrivateNoteSheet, RecommendSheet } from "../forms";
 
@@ -97,7 +97,7 @@ export default screen(async function StudentPage({
   const group = v.groups.find((g) => g.id === st.groupId);
   const solo = drivesSolo(group?.instructorPolicy, st);
   const up = nextGroup(v.groups, group);
-  const { options, defaultId } = sessionOptions(schedule, st, v.now);
+  const { options, defaultId } = sessionOptions(schedule, { ...st, days: attendedDays(v.event, st) }, v.now);
   const authors = await usersByIds(
     [
       ...logs.map((l) => l.instructorId),

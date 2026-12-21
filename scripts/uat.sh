@@ -53,7 +53,7 @@ PROD_URL="${UAT_PROD_URL:-https://cerpca.siryous.app}"
 WORK="$ROOT/uat/.work"
 PGDATA="$WORK/pg"
 export UAT_DB_URL="postgres://postgres@127.0.0.1:$PGPORT/trackday_uat"
-CRON_SECRET_SB="uat-sandbox-cron-secret"   # protects nothing real; uat/tests/sandbox/fixtures.ts has the same value
+CRON_SECRET_SB="uat-sandbox-cron-secret-protects-nothing-real"   # protects nothing real; uat/tests/sandbox/fixtures.ts has the same value
 export LC_ALL="${LC_ALL:-en_US.UTF-8}"     # Postgres will not start without a valid locale
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/opt/postgresql@16/bin"
 mkdir -p "$WORK"
