@@ -876,12 +876,66 @@ test.describe("the roster import applies cancellations", () => {
     await expect(page.getByRole("main").getByRole("link", { name: `${driver.last}, ${driver.first}` })).toHaveCount(0);
     expect(count(`select count(*) from registrations where event_id = '${e.id}' and user_id = '${driver.id}'`), "their registration is kept, as cancelled").toBe(1);
 
-    // The same file with the cancellation withdrawn puts them back.
+    // The same file with the cancellation withdrawn does not put them back on its own: a cancellation
+    // here stands until the administrator lifts it, which the preview offers.
     const back = await preview("Confirmed");
+    await expect(back.getByText("1 person's registration is cancelled here")).toBeVisible();
+    await expect(back.getByRole("button", { name: "Import 0 people" })).toBeDisabled();
+    await back.getByRole("checkbox", { name: "Put them back on the roster" }).check();
     await back.getByRole("button", { name: "Import 1 person" }).click();
     await expect(back.getByText("Import finished")).toBeVisible();
     expect(status()).toBe("confirmed");
     await ctx.close();
+  });
+});
+
+test.describe("the roster import does not undo a removal made in the app", () => {
+  test("someone removed from the event stays off the roster when the file still lists them, unless they are put back", async ({ browser, problems }) => {
+    const [gone, other] = drivers("r.status = 'confirmed' and not exists (select 1 from instructor_assignments a where a.event_id = r.event_id and a.student_id = u.id)", "u.first_name desc, u.last_name");
+    expect(other, "two confirmed drivers").toBeTruthy();
+    const status = (d: Person) => val(`select status from registrations where id = '${d.regId}'`);
+    const csv = ["First Name,Last Name,Email,Run Group,Status", ...[gone, other].map((d) => `${d.first},${d.last},${d.email},${d.group},Confirmed`)].join("\r\n");
+    const { ctx, page } = await office(browser, problems);
+    const preview = async () => {
+      await go(page, "/admin/roster");
+      await page.getByRole("button", { name: "Import" }).click();
+      const panel = sheet(page);
+      await panel.getByLabel("Export file (.csv or .xls)").setInputFiles({ name: "clubregistration-export.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+      await panel.getByRole("button", { name: "Preview import" }).click();
+      return panel;
+    };
+    try {
+      // Removed in the app.
+      await go(page, `/admin/roster/${gone.id}`);
+      await page.getByRole("button", { name: "Cancel registration" }).click();
+      await expect(toast(page, /^Registration cancelled/)).toBeVisible();
+      expect(status(gone)).toBe("cancelled");
+
+      // The export still lists them. The preview names them, and by default they stay off.
+      let panel = await preview();
+      await expect(panel.getByText("1 person's registration is cancelled here")).toBeVisible();
+      await expect(panel).toContainText(gone.name);
+      const putBack = panel.getByRole("checkbox", { name: "Put them back on the roster" });
+      await expect(putBack).not.toBeChecked();
+      await panel.getByRole("button", { name: "Import 1 person" }).click();
+      await expect(panel.getByText("Import finished")).toBeVisible();
+      await expect(panel).toContainText("1 person stayed off the roster because their registration is cancelled here.");
+      expect(status(gone), "the removed driver after the import").toBe("cancelled");
+      expect(status(other), "the other driver in the file").toBe("confirmed");
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("main").getByRole("link", { name: `${gone.last}, ${gone.first}` })).toHaveCount(0);
+
+      // Choosing to put them back does so, and the button counts them.
+      panel = await preview();
+      await panel.getByRole("checkbox", { name: "Put them back on the roster" }).check();
+      await panel.getByRole("button", { name: "Import 2 people" }).click();
+      await expect(panel.getByText("Import finished")).toBeVisible();
+      await expect(panel).not.toContainText("stayed off the roster");
+      expect(status(gone), "the removed driver once put back").toBe("confirmed");
+    } finally {
+      sql(`update registrations set status = 'confirmed' where id = '${gone.regId}'`);
+      await ctx.close();
+    }
   });
 });
 

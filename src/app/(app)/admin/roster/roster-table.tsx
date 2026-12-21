@@ -377,14 +377,19 @@ function ImportSheet() {
   // without asking for the file twice.
   const [content, setContent] = useState("");
   const [fileName, setFileName] = useState("");
-  // People the import will add or update: not the cancelled, and not those who belong to another region.
+  // People removed from the event here whom the file still lists: put back only if this is ticked.
+  const [reinstate, setReinstate] = useState(false);
+  // People the import will add or update: not the cancelled, not those who belong to another region,
+  // and not those removed here unless they are being put back.
   const ready =
     state.step === "preview"
       ? Math.max(
           0,
           state.preview.rows.filter(
             (r) => r.email && r.groupId && r.status !== "cancelled",
-          ).length - state.elsewhere.length,
+          ).length -
+            state.elsewhere.length -
+            (reinstate ? 0 : state.reinstatements.length),
         )
       : 0;
   return (
@@ -411,6 +416,9 @@ function ImportSheet() {
             : ""}
           {state.elsewhere
             ? ` ${plural(state.elsewhere, "person was", "people were")} left out because they belong to another region.`
+            : ""}
+          {state.keptOut
+            ? ` ${plural(state.keptOut, "person", "people")} stayed off the roster because their registration is cancelled here.`
             : ""}{" "}
           Close this panel to see the roster.
         </Notice>
@@ -541,6 +549,35 @@ function ImportSheet() {
                   <label className="mt-2.5 flex items-center gap-2.5 font-semibold">
                     <input type="checkbox" name="fileGroups" className="check" />
                     Use the file&apos;s run group for them instead
+                  </label>
+                </Notice>
+              ) : null}
+              {state.reinstatements.length ? (
+                <Notice
+                  tone="warn"
+                  title={`${plural(state.reinstatements.length, "person's registration is", "people's registrations are")} cancelled here`}
+                >
+                  <p>
+                    The file still lists{" "}
+                    <strong>
+                      {state.reinstatements.slice(0, 8).join(", ")}
+                      {state.reinstatements.length > 8
+                        ? ` and ${state.reinstatements.length - 8} more`
+                        : ""}
+                    </strong>{" "}
+                    as registered, but an administrator or an earlier import
+                    took them off this event. They stay off the roster unless
+                    you choose otherwise.
+                  </p>
+                  <label className="mt-2.5 flex items-center gap-2.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      name="reinstate"
+                      className="check"
+                      checked={reinstate}
+                      onChange={(e) => setReinstate(e.target.checked)}
+                    />
+                    Put them back on the roster
                   </label>
                 </Notice>
               ) : null}

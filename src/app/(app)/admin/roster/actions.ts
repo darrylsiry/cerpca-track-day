@@ -85,6 +85,25 @@ async function otherRegionNames(orgId: string, preview: ImportPreview): Promise<
     .sort();
 }
 
+/**
+ * The people an import file lists as registered whose registration for this
+ * event is cancelled here, by an administrator or by an earlier import. A
+ * cancellation here stands until an administrator lifts it: the file does not
+ * put anyone back on its own, so a removal made in the app is never undone by
+ * an export that has not caught up.
+ */
+async function cancelledHere(eventId: string, preview: ImportPreview): Promise<string[]> {
+  const emails = [...new Set(preview.rows.filter((r) => r.email && r.groupId && r.status !== "cancelled").map((r) => r.email))];
+  if (!emails.length) return [];
+  const db = await getDb();
+  const rows = await db
+    .select({ first: s.users.firstName, last: s.users.lastName })
+    .from(s.registrations)
+    .innerJoin(s.users, eq(s.users.id, s.registrations.userId))
+    .where(and(eq(s.registrations.eventId, eventId), inArray(s.users.email, emails), eq(s.registrations.status, "cancelled")));
+  return rows.map((r) => `${r.first} ${r.last}`).sort();
+}
+
 /** Add someone to the event, or update their contact details, car and registration. */
 export async function savePerson(
   _prev: ActionResult | null,
@@ -419,6 +438,8 @@ export type ImportState =
       cancellations: string[];
       /** People in the file who belong to another region and will be left out. */
       elsewhere: string[];
+      /** People the file lists as registered whose registration was cancelled here. They stay off unless the administrator says otherwise. */
+      reinstatements: string[];
       error?: string;
     }
   | {
@@ -432,6 +453,8 @@ export type ImportState =
       cancelled: number;
       /** People left out because they belong to another region. */
       elsewhere: number;
+      /** People who stayed off the roster because their registration was cancelled here. */
+      keptOut: number;
     };
 
 /**
@@ -569,6 +592,7 @@ export async function importRoster(
         differences,
         cancellations: going.map((g) => `${g.first} ${g.last}`).sort(),
         elsewhere: await otherRegionNames(v.org.id, preview),
+        reinstatements: await cancelledHere(v.event.id, preview),
       };
     }
 
@@ -582,6 +606,9 @@ export async function importRoster(
     // People the file newly marks as instructing, and people skipped because they belong to another region.
     const nowInstructing: string[] = [];
     let elsewhere = 0;
+    // People cancelled in the app whom the file still lists: they stay off unless the administrator ticked "put them back".
+    const reinstate = bool(fd, "reinstate");
+    let keptOut = 0;
     // One transaction: either the whole file is applied or none of it is, so a failure part-way
     // never leaves half a roster behind.
     await db.transaction(async (tx) => {
@@ -719,6 +746,11 @@ export async function importRoster(
             ),
           )
           .limit(1);
+        // Nor a cancellation: someone off the event here is put back only when the administrator says so.
+        if (reg?.status === "cancelled" && !reinstate) {
+          keptOut += 1;
+          continue;
+        }
         // A re-import must not undo a promotion or a group change made in the app.
         const group = importGroup(
           v.groups,
@@ -782,6 +814,7 @@ export async function importRoster(
       kept,
       cancelled: left.length,
       elsewhere,
+      keptOut,
     };
   } catch (err) {
     console.error(err);
