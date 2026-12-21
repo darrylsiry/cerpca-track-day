@@ -81,6 +81,7 @@ export default screen(async function AdminSchedulePage({
               published={published}
             />
             <ShiftSheet
+              published={published}
               days={days}
               day={day}
               nowTime={
@@ -193,7 +194,9 @@ export default screen(async function AdminSchedulePage({
                     confirm={
                       item.cancelled
                         ? undefined
-                        : `Cancel “${item.title}” at ${clock(item.startMin)}? Everyone in it is alerted straight away.`
+                        : published
+                          ? `Cancel “${item.title}” at ${clock(item.startMin)}? Everyone in it is alerted straight away.`
+                          : `Cancel “${item.title}” at ${clock(item.startMin)}? Nobody is alerted, because this event is not published.`
                     }
                     variant="ghost"
                     size="sm"

@@ -1193,3 +1193,75 @@ test.describe("an instructor who is away for a day", () => {
   });
 });
 
+test.describe("a draft event is the administrators' business only", () => {
+  test("drivers are not moved onto a draft once the published event is over, and changes to a draft's schedule alert nobody", async ({ browser, problems, page }) => {
+    const e = event();
+    const DRAFT = `UAT ${T} next season`;
+    const plus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    const draftId = () => val(`select id from events where name = '${q(DRAFT)}'`);
+    const card = (p: Page, name: string) => p.getByRole("listitem").filter({ has: p.getByText(name, { exact: true }) }).filter({ visible: true });
+    // A driver who will be on the draft's roster, so its schedule has someone it could alert.
+    const driver = drivers("r.status = 'confirmed'", "u.last_name, u.first_name")[0];
+    const { ctx, page: admin } = await office(browser, problems);
+    try {
+      // The season's event is over, and the administrators have started on the next one.
+      await go(admin, "/admin/events");
+      await card(admin, e.name).getByRole("button", { name: "Edit" }).click();
+      await sheet(admin).getByLabel("Status").selectOption({ label: "Completed" });
+      await sheet(admin).getByRole("button", { name: "Save event" }).click();
+      await expect(sheet(admin)).toHaveCount(0);
+      expect(val(`select status from events where id = '${e.id}'`)).toBe("completed");
+
+      await admin.getByRole("button", { name: "New event" }).click();
+      const form = sheet(admin);
+      await expect(form.getByLabel("Status")).toHaveValue("draft");
+      await form.getByLabel("Name").fill(DRAFT);
+      await form.getByLabel("Track").selectOption({ label: "Roebling Road Raceway" });
+      const from = form.getByLabel("Start from another event's schedule");
+      await from.selectOption((await from.locator("option", { hasText: e.name }).first().getAttribute("value"))!);
+      await form.getByLabel("First day").fill(plus(e.end, 90));
+      await form.getByLabel("Last day").fill(plus(e.end, 91));
+      await form.getByRole("button", { name: "Create event" }).click();
+      await expect(toast(admin, `${DRAFT} created. You are now working on it.`)).toBeVisible();
+      expect(val(`select status from events where id = '${draftId()}'`)).toBe("draft");
+      expect(count(`select count(*) from schedule_items where event_id = '${draftId()}'`), "items copied into the draft's schedule").toBeGreaterThan(0);
+
+      // A driver still gets an event that has been published, never the draft: not on Now, Schedule or their profile.
+      await signIn(page, "owen");
+      for (const path of ["/home", "/schedule", "/me/waivers", "/me/tech"]) {
+        await go(page, path);
+        await expect(page.locator("body"), `${path} for a driver`).not.toContainText(DRAFT);
+      }
+
+      // The administrator puts a driver on the draft's roster and cancels a session that is for every driver.
+      await go(admin, "/admin/roster");
+      await admin.getByRole("button", { name: "Add person" }).click();
+      const add = sheet(admin);
+      await add.getByLabel("First name").fill(driver.first);
+      await add.getByLabel("Last name").fill(driver.last);
+      await add.getByLabel("Email").fill(driver.email);
+      await add.getByLabel("Run group").selectOption({ label: driver.group });
+      await add.getByRole("button", { name: "Add to roster" }).click();
+      await expect(toast(admin, `${driver.name} added to the roster`)).toBeVisible();
+      expect(count(`select count(*) from registrations where event_id = '${draftId()}' and user_id = '${driver.id}'`)).toBe(1);
+
+      await go(admin, "/admin/schedule");
+      await expect(admin.getByText("This event is a draft")).toBeVisible();
+      // The editor does not offer an alert it would not send.
+      await admin.getByRole("button", { name: "Add item" }).click();
+      await expect(sheet(admin)).toContainText("Nobody is alerted about this change, because the event is not published.");
+      await expect(sheet(admin).getByRole("checkbox", { name: NOTIFY })).toHaveCount(0);
+      await admin.keyboard.press("Escape");
+      const meeting = admin.getByRole("listitem").filter({ hasText: "Drivers meeting" }).filter({ visible: true }).first();
+      await meeting.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(meeting.getByText("Cancelled", { exact: true })).toBeVisible();
+      expect(count(`select count(*) from announcements where event_id = '${draftId()}'`), "announcements about the draft").toBe(0);
+      expect(count(`select count(*) from notifications where event_id = '${draftId()}'`), "alerts about the draft").toBe(0);
+    } finally {
+      // The season's event is put back as it was. The draft is left for the sandbox to throw away.
+      sql(`update events set status = 'published' where id = '${e.id}'`);
+      await ctx.close();
+    }
+  });
+});
+

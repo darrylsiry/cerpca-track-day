@@ -199,9 +199,13 @@ function ItemForm({
       <Field label="Note" optional>
         <input name="note" className="ctl" defaultValue={item?.note ?? ""} />
       </Field>
-      <CheckRow name="notify" defaultChecked={published && Boolean(item)}>
-        Send an alert about this change to the people it affects
-      </CheckRow>
+      {published ? (
+        <CheckRow name="notify" defaultChecked={Boolean(item)}>
+          Send an alert about this change to the people it affects
+        </CheckRow>
+      ) : (
+        <p className="text-[14px] text-ink-2">{QUIET}</p>
+      )}
       <div className="flex gap-2">
         <SubmitButton className="flex-1" pendingLabel="Saving…">
           {item ? "Save changes" : "Add to schedule"}
@@ -220,6 +224,9 @@ function ItemForm({
     </ActionForm>
   );
 }
+
+/** Shown in place of the alert option while the event is a draft or finished. */
+const QUIET = "Nobody is alerted about this change, because the event is not published.";
 
 export function AddItemSheet(props: {
   days: string[];
@@ -265,10 +272,13 @@ export function ShiftSheet({
   days,
   day,
   nowTime,
+  published,
 }: {
   days: string[];
   day: string;
   nowTime: string;
+  /** Changes are announced for a published event only. */
+  published: boolean;
 }) {
   return (
     <Sheet
@@ -318,16 +328,23 @@ export function ShiftSheet({
             </select>
           </Field>
         </div>
-        <Field
-          label="Reason"
-          optional
-          hint="Added to the alert, e.g. “Track is being dried after the shower.”"
-        >
-          <input name="reason" className="ctl" />
-        </Field>
-        <CheckRow name="notify" defaultChecked>
-          Announce the change to everyone
-        </CheckRow>
+        {published ? (
+          <>
+            <Field
+              label="Reason"
+              optional
+              hint="Added to the alert, e.g. “Track is being dried after the shower.”"
+            >
+              <input name="reason" className="ctl" />
+            </Field>
+            <CheckRow name="notify" defaultChecked>
+              Announce the change to everyone
+            </CheckRow>
+          </>
+        ) : (
+          // The reason only ever goes into the alert, so it is not asked for when none is sent.
+          <p className="text-[14px] text-ink-2">{QUIET}</p>
+        )}
         <SubmitButton className="w-full" pendingLabel="Moving…">
           Move the schedule
         </SubmitButton>

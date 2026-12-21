@@ -33,7 +33,7 @@ PGlite allows one process at a time. Do not run the `db:*` scripts while the dev
 - **Now**: who has the track, time left in the session, who is next, and your own next session with a countdown. It turns into a "head to the grid" call 15 minutes out. Unread urgent alerts sit at the top until you tap "Got it"; a cancelled session is shown as cancelled, and a moved one says what time it moved from.
 - **Schedule**: both days, everyone's sessions with yours marked, live "now" marker, filters by run group and classroom.
 - **Track guide**: interactive circuit map, turn-by-turn student line (pick one turn to study), passing zones per run group, flags, track rules, facility maps, documents.
-- **Alerts**: announcements and reminders; optional push, text and email.
+- **Alerts**: announcements and reminders; optional push, text and email. Schedule changes are announced for a published event only; a draft event is visible to administrators alone.
 - **Before you drive**: sign waivers, complete the tech inspection, see your tech sticker. "Cleared to drive" means the same thing on every screen: every required waiver signed at its current version, the tech form approved, and a sticker on the car (`src/lib/clearance.ts`).
 - **Instructor ride-along**: a solo driver (White, Black, Blue Solo) can ask for an instructor to ride along.
 

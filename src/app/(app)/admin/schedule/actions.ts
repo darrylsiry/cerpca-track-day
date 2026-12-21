@@ -66,6 +66,18 @@ function movedFromFor(
  * affects. `only` narrows the recipients to part of the audience, for the
  * people a session is no longer for.
  */
+/**
+ * Schedule changes are announced for a published event only. A draft is not
+ * visible to drivers, and a finished event's schedule is history: an alert
+ * about either would be about something the person cannot see or act on.
+ */
+const announces = (v: EventViewer) => v.event.status === "published";
+/** What to tell the administrator in place of "N people alerted". */
+const notAnnounced = (v: EventViewer) =>
+  v.event.status === "draft"
+    ? "No alert was sent: the event is still a draft"
+    : "No alert was sent: the event is not published";
+
 async function announceChange(
   v: EventViewer,
   audience: AnnouncementAudience,
@@ -73,6 +85,7 @@ async function announceChange(
   body: string,
   only?: string[],
 ) {
+  if (!announces(v)) return;
   const db = await getDb();
   const userIds =
     only ?? (await audienceUserIds(v.event.id, v.org.id, audience));
@@ -201,7 +214,9 @@ export async function saveItem(
     }
     await bumpSchedule(v.event.id);
     let told = "";
-    if (bool(fd, "notify")) {
+    if (bool(fd, "notify") && !announces(v)) {
+      told = `. ${notAnnounced(v)}`;
+    } else if (bool(fd, "notify")) {
       const now = audienceOf({ audience, groupIds, groupParts });
       const nowIds = now
         ? await audienceUserIds(v.event.id, v.org.id, now)
@@ -251,8 +266,8 @@ export async function setCancelled(
       .where(eq(s.scheduleItems.id, id));
     await bumpSchedule(v.event.id);
     const audience = audienceOf(item);
-    // Cancelling (or restoring) a session always tells the people in it.
-    if (audience) {
+    // Cancelling (or restoring) a session of a published event always tells the people in it.
+    if (audience && announces(v)) {
       await announceChange(
         v,
         audience,
@@ -265,6 +280,8 @@ export async function setCancelled(
       );
     }
     refresh();
+    if (!announces(v))
+      return ok(`${cancelled ? "Cancelled" : "Restored"}. ${notAnnounced(v)}`);
     return ok(cancelled ? "Cancelled and announced" : "Restored and announced");
   } catch (err) {
     return asFailure(err);
@@ -356,7 +373,9 @@ export async function shiftSchedule(
     }
     refresh();
     return ok(
-      `${items.length} items moved ${Math.abs(minutes)} minutes ${minutes > 0 ? "later" : "earlier"}`,
+      `${items.length} items moved ${Math.abs(minutes)} minutes ${minutes > 0 ? "later" : "earlier"}${
+        bool(fd, "notify") && !announces(v) ? `. ${notAnnounced(v)}` : ""
+      }`,
     );
   } catch (err) {
     return asFailure(err);

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNull, lt, ne, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after, connection } from "next/server";
@@ -229,7 +229,15 @@ export const getViewer = cache(async (): Promise<Viewer> => {
     .limit(1);
   let event: EventRow | null = upcoming ?? null;
   if (!event) {
-    const [latest] = await db.select().from(s.events).where(eq(s.events.orgId, org.id)).orderBy(desc(s.events.startDate)).limit(1);
+    // Nothing published is coming up: fall back to the most recent event. A draft is the administrators'
+    // work in progress, so only they fall back to one; everyone else gets the latest event that has been
+    // published (or none), and never sees a draft's schedule, waivers or tech form.
+    const [latest] = await db
+      .select()
+      .from(s.events)
+      .where(membership.isAdmin ? eq(s.events.orgId, org.id) : and(eq(s.events.orgId, org.id), ne(s.events.status, "draft")))
+      .orderBy(desc(s.events.startDate))
+      .limit(1);
     event = latest ?? null;
   }
   const defaultEventId = event?.id ?? null;
