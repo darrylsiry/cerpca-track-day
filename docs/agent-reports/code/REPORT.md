@@ -4,9 +4,9 @@
 overwrites this file. Coding agents: fix items top-down by severity and cite the `CR-NNN` ID. The
 auditor marks items resolved when it sees the fix.*
 
-- **Run:** 2026-12-21 09:45
-- **Code version:** `c7a61ef4`
-- **Previous run:** 2026-12-20 13:13
+- **Run:** 2026-12-21 10:50
+- **Code version:** `ff465aa0`
+- **Previous run:** 2026-12-21 09:45
 
 ## Summary
 
@@ -14,11 +14,11 @@ auditor marks items resolved when it sees the fix.*
 |----------|------|--------------|-------------------|
 | Critical | 0 | 0 | 0 |
 | High | 0 | 0 | 0 |
-| Medium | 1 | 1 | 1 |
-| Low | 14 | 1 | 0 |
+| Medium | 0 | 0 | 1 |
+| Low | 17 | 3 | 0 |
 | Suggestion | 3 | 0 | 0 |
 
-CR-035 is fixed. A re-import now leaves a registration cancelled in the app alone unless the administrator ticks "put them back", the preview lists those people, and a UAT test covers it. Nothing Critical or High is open. Fix CR-038 next: when no published event is coming up, every driver is shown the newest event even if it is still a draft. The admin screens promise drivers cannot see a draft.
+CR-038 is fixed. Members who are not administrators never fall back to a draft event, schedule changes on an event that is not published send no alert, and a UAT test covers both. Nothing Critical, High or Medium is open. Three small new findings came up this run. Fix CR-042 first: editing a draft still makes every open app show "The schedule was updated" and reload.
 
 ## Critical
 
@@ -30,44 +30,69 @@ None.
 
 ## Medium
 
-### CR-038 — Keep draft events away from drivers
-- **Status:** New
-- **Where:** `src/server/auth.ts:223-234`; also `src/app/(app)/admin/schedule/actions.ts:69-105,230-272`
-- **Problem:** `getViewer` looks for the next published event that has not ended. If there is none, it falls back to the newest event of any status, drafts included.
-  - This happens between seasons, or once the last published event is over and the administrator has started drafting the next one. Every member then gets the draft as their event: its schedule on Now and Schedule, its waivers, its tech form and the ride-along request.
-  - The schedule editor tells administrators the opposite: "Drivers cannot see it until you publish the event".
-  - Schedule changes on a draft still alert people through `announceChange`. Cancelling or restoring an item always does, and saving does when "notify" is ticked. So drivers registered for a draft get urgent "Cancelled: …" alerts about a schedule that is not published.
-- **Evidence:**
-  ```ts
-  if (!event) {
-    const [latest] = await db.select().from(s.events).where(eq(s.events.orgId, org.id)).orderBy(desc(s.events.startDate)).limit(1);
-  ```
-  versus `admin/schedule/page.tsx:112`: `"Drivers cannot see it until you publish the event under Events and history."`
-- **Fix:** In the fallback, add `ne(s.events.status, "draft")` for anyone who is not an administrator. Administrators can still reach drafts through the `EVENT_COOKIE` switch. In `announceChange` (or in `setCancelled` and `saveItem`), send nothing while `v.event.status === "draft"`.
-- **Verify:** Mark the demo event completed and create a draft event with a later date. A driver's Now screen shows the completed event, or "No event is scheduled yet", and never the draft. Cancelling an item on the draft sends no alert. Add both checks to `uat/tests/sandbox/40-admin-event.spec.ts`.
+None.
 
 ## Low
+
+### CR-042 — Stop changes to a draft or past event from refreshing every driver's app
+- **Status:** New
+- **Where:** `src/app/api/live/route.ts:20-22`; `src/components/shell/live-sync.tsx:33-37`; `src/app/(app)/admin/schedule/actions.ts:215,267,303,364`
+- **Problem:** The live fingerprint `v` adds up `scheduleVersion` over every event in the region, drafts and finished events included. Every schedule edit calls `bumpSchedule`, so `v` changes for all members. An administrator building next month's draft on the morning of an event therefore makes every open app at the track show "The schedule was updated" and reload. The drivers cannot see that schedule, and CR-038 was fixed to keep drafts away from them.
+- **Evidence:**
+  ```ts
+  const events = await db.select({ id: s.events.id, v: s.events.scheduleVersion }).from(s.events).where(eq(s.events.orgId, m.orgId));
+  const v = events.reduce((sum, e) => sum + e.v, 0);
+  ```
+  and in `live-sync.tsx`: `if (next.v !== prev.v) toast("The schedule was updated");`
+- **Fix:** Build `v` from the event the person actually sees. Either share the event choice with `getViewer` (pull the event-selection part of `auth.ts:223-248` into a helper both can call), or for anyone who is not an administrator, sum only events whose status is not `draft`.
+- **Verify:** With a driver's app open on `/home`, save an item on a draft event as an administrator. The driver's `/api/live` `v` stays the same and no toast appears. Editing the published event still triggers the toast.
+
+### CR-040 — Check the student when an administrator logs a session or writes an instructor note
+- **Status:** New
+- **Where:** `src/app/(app)/instructor/actions.ts:15-19`, used by `logSession` (`:35-91`) and `addPrivateNote` (`:93-119`)
+- **Problem:** `assertCanInstruct` returns at once for administrators. For them, `studentId` is never checked against the event roster or the region. A request with any user id stores a session log under this region's event and sends that person an "added notes from your session" alert, even if they belong to another region or are not at the event. `recommendPromotion` gets this right because it looks up the registration.
+- **Evidence:**
+  ```ts
+  if (v.isAdmin) return;
+  ```
+- **Fix:** For administrators, require a registration at `v.event.id` that is not cancelled (or at least `isMember(v.org.id, studentId)`), and throw the same "not assigned" error otherwise.
+- **Verify:** As an administrator, post `logSession` with the id of a user who is not on the event's roster. It fails, and no `session_logs` or `notifications` row is written.
+
+### CR-041 — Add an error listener to the Postgres pool
+- **Status:** New
+- **Where:** `src/db/index.ts:49`
+- **Problem:** The `pg` `Pool` gets no `error` listener. When an idle pooled connection is dropped by the server, the pool emits `error`. With no listener, Node treats it as an unhandled `'error'` event and the function instance crashes, taking any requests in flight with it. Neon closes connections when compute suspends or restarts, which is what this deployment uses. The default 10-second idle timeout narrows the window but does not close it.
+- **Evidence:**
+  ```ts
+  const pool = new Pool({ connectionString: pinSslMode(process.env.DATABASE_URL), max: 5 });
+  return drizzle(pool, { schema }) as unknown as DB;
+  ```
+- **Fix:** Add `pool.on("error", (err) => console.error("[db] idle client error", err));` before returning.
+- **Verify:** Grep shows the listener. Against a local Postgres, killing the backend of an idle pooled connection (`pg_terminate_backend`) logs the error and does not crash the server.
 
 ### CR-036 — Don't tell solo ride-along drivers "Do not go on track without one"
 - **Status:** Open (first seen 2026-12-20)
 - **Where:** `src/server/pairings.ts:65-77`
-- **Problem:** When an instructor leaves the event or stops instructing, `endPairings` sends the urgent "Do not go on track without one" alert to every student whose `instructorNeed` is not null. That includes solo drivers whose need is only `ride_along` or `check_in`. `tellUnpaired` in `admin/instructors/actions.ts:117-130` gets this right: it is urgent only for `required` and `instructed`.
+- **Problem:** When an instructor leaves the event or stops instructing, `endPairings` sends the urgent "Do not go on track without one" alert to every student whose `instructorNeed` is not null. That includes solo drivers whose need is only `ride_along` or `check_in`. The same list feeds `needInstructor`, so the administrator is told those drivers "need a new instructor". `tellUnpaired` in `admin/instructors/actions.ts:117-130` gets this right: it is urgent only for `required` and `instructed`.
 - **Evidence:**
   ```ts
   const needs = regs.filter((r) => instructorNeed(r.policy, r.reg) !== null).map((r) => r.reg.userId);
   ```
-- **Fix:** Split on `need === "required" || need === "instructed"` for the urgent wording. Send ride-along and check-in drivers a non-urgent alert. Keep `needInstructor` counting only every-session students.
+- **Fix:** Split on `need === "required" || need === "instructed"` for the urgent wording and the `needInstructor` count. Send ride-along and check-in drivers a non-urgent alert.
 - **Verify:** Pair a White driver who asked for a ride-along, then cancel the instructor's registration. The driver's alert is not urgent and does not forbid driving.
 
 ### CR-037 — Make the shop's sign-off conditional on the link still being current
 - **Status:** Open (first seen 2026-12-20)
 - **Where:** `src/app/tech/[token]/actions.ts:27-37,88-104`; `src/app/(app)/me/tech/actions.ts:296-299`
-- **Problem:** The shop's submit reads the inspection by token hash, checks `status === "with_shop"`, then updates by `id` alone. In the meantime the driver may cancel the request, upload a paper form or invite a shop again. The shop's submit then overwrites that change. A double submit also sends the driver two alerts.
+- **Problem:** The shop's submit reads the inspection by token hash, checks `status === "with_shop"`, then updates by `id` alone. In the meantime the driver may cancel the request, upload a paper form or invite a shop again, and the shop's submit then overwrites that change. A double submit also sends the driver two alerts. `signAndSubmit` has the same read-then-write-by-id pattern.
 - **Evidence:**
   ```ts
   .where(eq(s.techInspections.id, insp.id));
   ```
-- **Fix:** Add `eq(status, "with_shop")`, `eq(mechanicTokenHash, sha256(token))` and `isNull(mechanicSignedAt)` to the update's `where`, use `.returning()`, and report "already signed or withdrawn" when no row comes back. Apply the same conditional update in `signAndSubmit`.
+- **Fix:**
+  - In the shop's submit, add `eq(status, "with_shop")`, `eq(mechanicTokenHash, sha256(token))` and `isNull(mechanicSignedAt)` to the update's `where`.
+  - Use `.returning()`, and report "already signed or withdrawn" when no row comes back.
+  - Apply the same conditional update in `signAndSubmit`.
 - **Verify:** Submit the shop form twice in parallel. One succeeds and the driver gets one alert.
 
 ### CR-014 — Don't lose a reminder when sending fails after the claim
@@ -79,21 +104,21 @@ None.
 
 ### CR-015 — Respect students' attendance days on the instructor's screens
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/server/queries.ts:110`, `src/lib/schedule.ts:50,57`, `src/app/(app)/instructor/page.tsx:95`
-- **Problem:** `viewerLens` maps students to `{ groupId, solo, firstName }` only, and `nextSession` ignores attendance. An instructor sees "With Owen" and Owen's "next session" on a day Owen does not attend. The reminder job, which does filter by day, sends nothing that day.
-- **Fix:** Add each student's attended days to the lens. Check `item.day` in `relevance`, `studentsIn` and `nextSession`.
+- **Where:** `src/server/queries.ts:110`, `src/lib/schedule.ts:50,57`, `src/server/instruction.ts:37-51`, `src/app/(app)/instructor/page.tsx:95`
+- **Problem:** `viewerLens` filters by the instructor's own days, but maps each student to `{ groupId, solo, firstName }` only. `nextSession` ignores attendance too. An instructor sees "With Owen" and Owen's "next session" on a day Owen does not attend. The reminder job, which does filter by day, sends nothing that day.
+- **Fix:** Add each student's attended days to the lens (`PersonCard` already carries `attendsDay1` and `attendsDay2`). Check `item.day` in `relevance`, `studentsIn` and `nextSession`.
 - **Verify:** Pair a Saturday-only student. The instructor's Sunday shows no sessions for that student.
 
 ### CR-016 — Treat pending and waitlisted registrations the same way everywhere
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/server/reminders.ts:65` vs `src/server/admin.ts:133`, `src/server/auth.ts:251`, `src/server/queries.ts:91,166`
+- **Where:** `src/server/reminders.ts:65` vs `src/server/admin.ts:133`, `src/server/auth.ts:259`, `src/server/queries.ts:91,166`
 - **Problem:** Reminders go only to `confirmed` registrations. The roster, announcements, change alerts and the driver's own schedule also include `pending` and `waitlist`.
 - **Fix:** Define `ACTIVE_STATUSES` once and use it everywhere, or leave waitlisted drivers out of schedule relevance as well.
 
 ### CR-017 — Send day-specific schedule alerts only to people attending that day
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/app/(app)/admin/schedule/actions.ts:350-355`, `src/server/admin.ts:116-135`
-- **Problem:** "Schedule running N minutes later" still goes to `{ kind: "all" }`. `audienceUserIds` ignores `attendsDay1`/`attendsDay2`, so cancel, restore and move alerts reach people who are not there that day.
+- **Where:** `src/app/(app)/admin/schedule/actions.ts:365-372`, `src/server/admin.ts:116-135`
+- **Problem:** "Schedule running N minutes later" still goes to `{ kind: "all" }`. `audienceUserIds` ignores `attendsDay1` and `attendsDay2`, so cancel, restore and move alerts reach people who are not there that day.
 - **Fix:** Give `audienceUserIds` an optional `day` and filter by attendance, as `runReminders` does. Pass the day from `shiftSchedule`, `setCancelled` and `saveItem`.
 
 ### CR-019 — Refuse a solo sign-off for a group that has no solo half
@@ -104,7 +129,7 @@ None.
 
 ### CR-020 — Validate schedule item `kind` and `audience`
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/app/(app)/admin/schedule/actions.ts:123-124`
+- **Where:** `src/app/(app)/admin/schedule/actions.ts:136-137`
 - **Problem:** Any string is stored. An unknown `audience` makes `relevance` and `audienceOf` return null, so nobody sees the item as theirs and no alert or reminder is sent.
 - **Fix:** Check `kind` against `track|classroom|meeting|break|other` and `audience` against `groups|all|instructors|none`, and fail otherwise.
 
@@ -117,14 +142,14 @@ None.
 
 ### CR-028 — Handle schedule items on days dropped when an event is shortened
 - **Status:** Open (first seen 2026-11-19)
-- **Where:** `src/app/(app)/admin/events/actions.ts:53-82`
+- **Where:** `src/app/(app)/admin/events/actions.ts:53-85`
 - **Problem:** Shortening an event leaves the dropped days' items stored outside `eventDays`. They cannot be edited from the day tabs, and `saveItem` rejects their day.
 - **Fix:** Refuse a shorter range while items exist on the dropped days, or delete them after an explicit confirmation.
 - **Verify:** Shorten a two-day event that has Sunday items. The save is refused, or the items are removed after confirming.
 
 ### CR-029 — Only un-send a report that was sent
 - **Status:** Open (first seen 2026-11-19)
-- **Where:** `src/app/(app)/admin/incidents/actions.ts:264-277`
+- **Where:** `src/app/(app)/admin/incidents/actions.ts:264-282`
 - **Problem:** `unmarkIncidentSent` sets `status: "final"` whatever the current status. Called on a draft, it skips `finalProblems`, and the report can then no longer be deleted.
 - **Fix:** Return early unless `row.status === "sent"`.
 - **Verify:** Call it on a draft. The status stays `draft`.
@@ -138,15 +163,15 @@ None.
 
 ### CR-034 — Alert people when a published session is deleted
 - **Status:** Open (first seen 2026-12-20)
-- **Where:** `src/app/(app)/admin/schedule/actions.ts:274-292`
-- **Problem:** `deleteItem` removes a session silently, while cancelling one always alerts the people in it.
-- **Fix:** Before deleting an item from a published event, read it and send the "Cancelled: …" announcement through `audienceOf` and `announceChange`. Or allow deletion only on draft events.
+- **Where:** `src/app/(app)/admin/schedule/actions.ts:291-309`
+- **Problem:** `deleteItem` removes a session silently, while cancelling one on a published event always alerts the people in it.
+- **Fix:** Before deleting an item from a published event, read it and send the "Cancelled: …" announcement through `audienceOf` and `announceChange` (which now stays quiet for events that are not published). Or allow deletion only on draft events.
 - **Verify:** Delete a future session on the published demo event. Its drivers get an alert.
 
 ### CR-039 — Leave cancelled registrations out of the checked-in count on Now
-- **Status:** New
+- **Status:** Open (first seen 2026-12-21)
 - **Where:** `src/app/(app)/home/page.tsx:121-130`
-- **Problem:** The administrator card on Now counts "checked in" from every registration with `checkedInAt` set, cancelled ones included. The "registered" count next to it, and every count on `/admin` (built from `getRoster`), leave cancelled registrations out. Someone checked in and then removed from the event inflates the figure, which can show more checked in than registered.
+- **Problem:** The administrator card on Now counts "checked in" from every registration with `checkedInAt` set, cancelled ones included. The "registered" query next to it (`:112-120`), and every count on `/admin`, leave cancelled registrations out. The card can show more people checked in than registered.
 - **Evidence:**
   ```ts
   .where(and(eq(s.registrations.eventId, event.id), isNotNull(s.registrations.checkedInAt)))
@@ -170,37 +195,46 @@ None.
   - The dev timer runs every 30 s, but the README says once a minute.
   - The `lint` script is `eslint src`, while the runner lints `src scripts`.
   - `PGLITE_DIR` is read by `src/db/index.ts` and `scripts/db-reset.ts`, but neither `.env.example` nor the README documents it.
-- **Fix:** Keep one `adminUserIds`. Align the interval or the README. Set `"lint": "eslint src scripts"`. Document `PGLITE_DIR`.
+  - New this run: `src/app/(app)/admin/schedule/actions.ts:64-73` has two doc comments stacked over `announces`. The first one describes `announceChange` and is now detached from it.
+- **Fix:** Keep one `adminUserIds`. Align the interval or the README. Set `"lint": "eslint src scripts"`. Document `PGLITE_DIR`. Move the first doc comment down onto `announceChange`.
 
 ### CR-023 — Cover the remaining risky paths in UAT
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `uat/tests/sandbox/*`
-- **Problem:** The re-import of a driver cancelled in the app is now covered (`60-safeguards.spec.ts:879-930`). Still missing:
-  - An instructor leaving while paired with a ride-along driver (CR-036).
-  - A draft event while no published event is upcoming (CR-038).
+- **Problem:** The draft-event case is now covered (`60-safeguards.spec.ts:1196-1261`). Still missing:
+  - An instructor leaving while paired with a ride-along driver (CR-036). The existing tests at `60-safeguards.spec.ts:280-306` and `30-pairing-promotions.spec.ts:329-331` use drivers who must ride with an instructor.
+  - A draft schedule edit not refreshing drivers' apps (CR-042).
 
   `expect.soft` still appears 13 times (specs 20: 2, 30: 6, 40: 3, 50: 2).
 - **Fix:** Add those scenarios, and turn the soft assertions on pairing and clearance into hard ones.
 
 ## Resolved since last run
-- **CR-035 — Keep a re-import from reinstating a registration cancelled in the app** — resolved: `importRoster` skips any row whose registration is cancelled here unless the "reinstate" box is ticked (`roster/actions.ts:749-753`). The preview lists these people as `reinstatements` (`cancelledHere`, `:95-105`), the done step reports `keptOut`, and UAT covers it (`60-safeguards.spec.ts:879-930`).
+- **CR-038 — Keep draft events away from drivers** — resolved:
+  - `getViewer` falls back to a draft only for administrators (`src/server/auth.ts:231-242`).
+  - `announceChange` and the cancel, restore, save and delay actions send nothing unless the event is published, and tell the administrator why (`admin/schedule/actions.ts:74-79,88,217-218,270,283`). The editor hides the "notify" option on events that are not published.
+  - UAT covers both points (`60-safeguards.spec.ts:1196-1261`).
 
 ## Coverage notes
 - **Checks:** `checks/typecheck.txt` and `checks/lint.txt` each contain only `exit code 0`: 0 type errors and 0 lint findings. `checks/tests.txt` says there is no unit-test suite; the UAT harness is run by another process.
-- **Guard refusals:** the review guard twice refused a `cat` because the command line named `package.json` or `vercel.json`. I read those files, and `.env.example`, with the Read tool instead; no workaround was attempted.
-- **No diff available:** there is no git history in the snapshot, so I could not diff against `35c02f29`. Every previous finding was re-checked against the current source, and the line references above are current.
-- **Read in full:**
+- **Guard refusals:** the review guard refused one command for using command substitution. It refused another because its file list named `vercel.json` and other configuration files. I read `vercel.json`, `.env.example` and `src/server/members.ts` with the Read tool instead; no workaround was attempted.
+- **No diff available:** there is no git history in the snapshot. I used file modification times to find what changed since the last report: the schedule editor (actions, forms, page), `src/server/auth.ts` and `60-safeguards.spec.ts`. I read those in full. Every earlier finding was re-checked against the current source, and the line references above are current.
+- **Read in full this run:**
+  - `src/server/{auth,reminders,notify,admin,queries,pairings,pairing-board,instruction,clearance,waivers,storage,util,rate-limit,members}.ts`
   - `src/lib/{time,schedule,instruction,pairing,clearance,uploads}.ts`
-  - `src/server/{auth,queries,reminders,notify,admin,pairings,pairing-board,instruction,clearance,tech,storage,waivers,incidents,members,profile,rate-limit,util}.ts`
-  - `src/db/{index,schema}.ts`, `drizzle/0001`–`0004` SQL and `_journal.json`
-  - Every API route, `src/proxy.ts`, `src/instrumentation.ts`, `public/sw.js`
-  - Every Server Action file: roster, instructors, promotions, schedule, events, announcements, tech (admin, driver and shop), waivers (admin and driver), incidents, instructor, settings, home, me, alerts, app, login
-  - `src/components/{clock,sign-out-button}.tsx`, `shell/{live-sync,demo-clock}.tsx`
-  - `scripts/db-*.ts` and the configuration files
-- **Partly read:** home page and now-panel; admin dashboard; instructors, schedule, tech and student pages; roster table and export route; `src/server/roster-import.ts` (status parsing); `src/db/seed.ts` (contact and status data).
+  - `src/db/index.ts`
+  - Every API route, `src/proxy.ts`, `src/instrumentation.ts`, `public/sw.js`, `src/components/clock.tsx`, `src/components/shell/live-sync.tsx`
+  - Server Action files: schedule, roster, instructors, instructor, promotions, admin tech, driver tech, shop (`/tech/[token]`), waivers (admin and driver), announcements, settings, home, me, alerts, `(app)/actions.ts`, and incidents (save, mark sent, unmark, delete)
+  - `.env.example` and `vercel.json`
+- **Partly read:**
+  - Pages: events actions (save and copy), home page (counts), admin dashboard (clearance counts), driver tech page (clearance display), schedule pages (search params), roster table (clearance and solo display), and the student page (authorization).
+  - `src/server/tech.ts` (sticker issuing, `publicOrigin`) and `src/server/roster-import.ts` (email normalisation).
+  - UAT specs, by targeted search only.
 - **Not read this run:**
-  - `drizzle/0000_*.sql` and `drizzle/meta/*_snapshot.json`. Earlier runs covered them, and 0001–0004 match `schema.ts`.
-  - Most presentational components and the track-guide pages and content.
+  - `drizzle/*.sql`, `drizzle/meta/*` and `src/db/schema.ts`. Their modification times (Nov 19 or earlier) predate the previous run, which found 0001–0004 matching the schema.
+  - `src/db/seed.ts`.
   - The incident form and print views.
+  - Most presentational components.
+  - The track-guide pages and content.
+  - The login screens.
   - The review and UAT tooling (`scripts/review*`, `scripts/uat.sh`, `uat/tests/guard.ts`, `fixtures.ts`).
-- **Independence:** I did not open or look for any other reviewer's report. Nothing was executed. CR-038 and CR-039 come from reading the code, not from reproducing them.
+- **Independence:** I did not open or look for any other reviewer's report. Nothing was executed. CR-040, CR-041 and CR-042 come from reading the code, not from reproducing them.
