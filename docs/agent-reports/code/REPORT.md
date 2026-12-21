@@ -4,9 +4,9 @@
 overwrites this file. Coding agents: fix items top-down by severity and cite the `CR-NNN` ID. The
 auditor marks items resolved when it sees the fix.*
 
-- **Run:** 2026-12-21 14:32
-- **Code version:** `1227ac62`
-- **Previous run:** 2026-12-21 10:50
+- **Run:** 2026-12-21 15:23
+- **Code version:** `511e344e`
+- **Previous run:** 2026-12-21 14:32
 
 ## Summary
 
@@ -15,10 +15,10 @@ auditor marks items resolved when it sees the fix.*
 | Critical | 0 | 0 | 0 |
 | High | 0 | 0 | 0 |
 | Medium | 0 | 0 | 0 |
-| Low | 3 | 3 | 17 |
+| Low | 1 | 1 | 3 |
 | Suggestion | 3 | 0 | 0 |
 
-All 17 Low findings from the last report are fixed, and I checked each fix in the source. Three small new findings came up this run, all Low. Fix CR-045 first: an announcement sent while a draft or finished event is in focus goes to that event's roster. Schedule alerts were made to stay quiet in that case, but announcements were not.
+All three Low findings from the last run are fixed, and I checked each fix in the source. One new Low finding came up, and it is the thing to fix next (CR-046). It has the same cause as CR-045: the "Remind everyone with unsigned waivers" button still emails the roster of whatever event is in focus, even a draft or a finished one.
 
 ## Critical
 
@@ -34,121 +34,74 @@ None.
 
 ## Low
 
-### CR-045 — Refuse announcements to the roster of a draft or finished event
+### CR-046 — Hold waiver reminders back for a draft or finished event
 - **Status:** New
-- **Where:** `src/app/(app)/admin/announcements/actions.ts:29-77`
-- **Problem:** `sendAnnouncement` sends to the roster of `v.event`, whatever the event's status. Schedule alerts were changed (CR-038) to send nothing unless the event is published, but this action was not. The README says a draft is visible to administrators alone. Creating an event puts it in the administrator's focus for 7 days (`admin/events/actions.ts:154-158`). So a "Gates open at 7" message typed on the morning of the event reaches next month's draft roster, or last season's roster, and not the drivers at the track. The yellow "not the current event" banner only appears when the event in focus is not the default one.
+- **Where:** `src/app/(app)/admin/waivers/actions.ts:102-165`; `src/app/(app)/admin/waivers/page.tsx:195-202`; `src/app/(app)/admin/waivers/person/[userId]/page.tsx:81`
+- **Problem:** `remindAllUnsigned` and `remindPerson` send to the roster of `v.event` whatever its status is. Announcements and schedule alerts now go through `announcementsOff(v.event)`, but these two actions do not. Creating an event puts it in the administrator's focus. While a draft is in focus, the button sends in-app, email and push messages that say "still unsigned for <draft name>. Sign before you arrive". Those drivers cannot see that event: `defaultEvent` never shows them a draft. With a finished event in focus, last season's roster is asked to sign "before you arrive" for an event that is over. The waivers page shows the button in both cases and gives no warning.
 - **Evidence:**
   ```ts
-  const v = await requireEvent("admin");
-  ...
-  const userIds = await audienceUserIds(v.event.id, v.org.id, audience);
+  export async function remindAllUnsigned(): Promise<ActionResult> {
+    const v = await requireEvent("admin");
+    ...
+    const { rows } = await waiverMatrix(v.org.id, v.event.id);
   ```
-  There is no check on `v.event.status` or `v.viewingOtherEvent`. Compare `announces(v)` in `admin/schedule/actions.ts:74`.
-- **Fix:** Refuse when `v.event.status !== "published"` and say why, as `notAnnounced` does in the schedule actions. Also refuse, or ask for an explicit confirmation, when `v.viewingOtherEvent` is set. Show the target event's name next to the Send button.
-- **Verify:** Create a draft event, add a driver to its roster, and send an announcement to "all". It is refused, and no `notifications` row is written for that event. The same send on the published event still works.
-
-### CR-043 — Pick the same region in `/api/live` as everywhere else
-- **Status:** New
-- **Where:** `src/app/api/live/route.ts:18-23`; compare `src/server/auth.ts:261-267`
-- **Problem:** `getViewer` takes the person's earliest membership (`orderBy(asc(createdAt))`). The live fingerprint takes whichever membership row Postgres returns first. For someone in two regions (supported: see `members.ts:41`), the two can pick different regions. The app then builds `v` from the other region's event: it misses changes to the schedule on screen and shows "The schedule was updated" for changes to a schedule the person is not looking at.
-- **Evidence:**
-  ```ts
-  .from(s.memberships)
-  .innerJoin(s.organizations, eq(s.organizations.id, s.memberships.orgId))
-  .where(eq(s.memberships.userId, user.id))
-  .limit(1);
-  ```
-- **Fix:** Add `.orderBy(asc(s.memberships.createdAt))`. Better, move the membership and event choice into one helper that both `getViewer` and the live route call.
-- **Verify:** Give a user memberships in two regions, the second created later. Edit the first region's published schedule. That user's `/api/live` `v` changes. Editing the second region's schedule leaves it unchanged.
-
-### CR-044 — Bring the environment-variable documentation in line with the code
-- **Status:** New
-- **Where:** `README.md:105`; `.env.example`; `src/server/storage.ts:43-49`
-- **Problem:**
-  - The README table says to leave `BLOB_ACCESS` unset for a public store. Outside demo mode, `blobAccess()` treats unset as private and refuses a public store outright. An operator who follows the README with a public store gets every upload failing in production.
-  - `.env.example` leaves out `DEMO_SENDS` and `PGLITE_DIR`, which the code reads (`notify.ts:27`, `db/index.ts:79,85`) and the README documents.
-- **Evidence:**
-  ```ts
-  if (asked === "private" || (!asked && !demo)) return "private";
-  if (!demo) throw new Error("BLOB_ACCESS is set to a public store, which is only allowed in demo mode. ...");
-  ```
-- **Fix:** Reword the README row: "`private` (the default). A public store is accepted only with `DEMO_MODE=1`." Add commented `DEMO_SENDS=` and `PGLITE_DIR=` lines with one-line explanations to `.env.example`.
-- **Verify:** Read the three sources side by side. Each variable the code reads appears in both documents with the same meaning.
+  There is no check on `v.event.status` or `v.viewingOtherEvent`. Compare `sendAnnouncement` in `admin/announcements/actions.ts:32-41`.
+- **Fix:** At the top of both actions, refuse with `announcementsOff(v.event)` (its title and body are already worded for this). On the waivers page and the per-person page, hide the remind buttons when `announcementsOff(v.event)` is non-null and show the same Notice the announcements page shows. While `v.viewingOtherEvent` is set, put the event's name in the confirm text (`eventName` is already in the confirm on the main page), or ask for the same confirmation the composer uses.
+- **Verify:** Create a draft event, add a driver who has not signed every required waiver, and press "Remind everyone with unsigned waivers". The action is refused, and no `notifications` or `message_log` row is written for that event. The same press on the published event still sends.
 
 ## Suggestions
 
 ### CR-021 — Prune tables that grow every minute
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `src/server/notify.ts`, `src/server/reminders.ts`, `src/db/schema.ts`
-- **Problem:** `message_log`, `notifications`, `reminder_sends` and expired `sessions` are never pruned. Only `otp_codes` (`auth.ts:145`) and `rate_limits` (`rate-limit.ts:32`) are. The only other deletes are single-session sign-out, the old reminder for the same session, and a released reminder claim.
+- **Problem:** Nothing ever prunes `message_log`, `notifications`, `reminder_sends` or expired `sessions`. Only `otp_codes` (`auth.ts:145`) and `rate_limits` are pruned. The only other deletes are:
+  - `reminders.ts:130` and `:186`, for one session's reminder.
+  - `auth.ts:47`, for single-session sign-out.
+  - `members.ts:55`, which clears one user's sessions.
 - **Fix:** Add a daily cleanup, either on the cron's first call after midnight or as its own cron entry.
 
 ### CR-022 — Remove duplicated helpers and small drift
 - **Status:** Open (first seen 2026-11-16)
-- **Where:** `src/server/tech.ts:170` vs `src/server/admin.ts:176`; `src/instrumentation.ts:18`; `package.json:9`; `src/app/(app)/admin/schedule/actions.ts:64-74`; `src/server/admin.ts:116-122`
+- **Where:** `src/server/tech.ts:170` vs `src/server/admin.ts:200`; `src/instrumentation.ts:18`; `README.md:20`; `package.json:9`; `src/app/(app)/admin/schedule/actions.ts:64-74`
 - **Problem:**
-  - `adminUserIds` is still defined twice. `home/actions.ts` and `instructor/actions.ts` import one copy, `me/tech/actions.ts` the other.
-  - The dev timer runs every 30 s, but `README.md:20` says once a minute.
+  - `adminUserIds` is still defined twice. `home/actions.ts` and `instructor/actions.ts` import the copy in `server/admin`, and `me/tech/actions.ts` imports the one in `server/tech`.
+  - The dev timer runs every `30_000` ms, but the README says "once a minute".
   - The `lint` script is `eslint src`, while the runner lints `src scripts`.
-  - Two places still have two doc comments stacked over one declaration. Above `announces`, the first comment describes `announceChange`. Above `audienceUserIds`, the one-line summary sits on top of the `dayIndex` comment.
-  - Resolved part: `PGLITE_DIR` is now documented in `README.md:21`. The `.env.example` gap is tracked under CR-044.
-- **Fix:** Keep one `adminUserIds`, in `server/admin.ts`. Align the timer interval or the README. Set `"lint": "eslint src scripts"`. Merge each stacked pair into one comment, with the `announceChange` text moved onto `announceChange`.
+  - Two doc comments are still stacked over `announces`. The first one ("Record a schedule change as an announcement…") describes `announceChange`, which now has only the one-line ``day`` note.
+  - Fixed since the last run: the stacked pair over `audienceUserIds` is now one comment.
+- **Fix:** Keep one `adminUserIds`, in `server/admin.ts`. Make the timer interval and the README agree. Set `"lint": "eslint src scripts"`. Move the first comment above `announces` onto `announceChange`.
 
 ### CR-023 — Make the remaining soft assertions hard
 - **Status:** Open (first seen 2026-11-16)
 - **Where:** `uat/tests/sandbox/*`
-- **Problem:** The two scenarios this item asked for last run are now covered:
-  - A ride-along student gets a non-urgent alert when their instructor leaves (`30-pairing-promotions.spec.ts:930`).
-  - A draft schedule edit leaves `/api/live` `v` unchanged (`60-safeguards.spec.ts:1285`).
-
-  `expect.soft` still appears 13 times (20: 2, 30: 6, 40: 3, 50: 2), so a pairing or clearance regression can pass a run. CR-045 and CR-043 have no test yet.
-- **Fix:** Turn the soft assertions on pairing and clearance into hard ones. Add a test that an announcement on a draft event is refused (CR-045).
+- **Problem:**
+  - `expect.soft` still appears 13 times (20: 2, 30: 6, 40: 3, 50: 2), so a pairing or clearance regression can pass a run.
+  - Newly covered: an announcement to a draft is refused, and nothing is sent (`60-safeguards.spec.ts:1309-1316`).
+  - Not yet covered: CR-043, which checks that `/api/live` and the screens choose the same region for a member of two regions. CR-046 has no test either.
+- **Fix:** Turn the soft assertions on pairing and clearance into hard ones. Add a two-region `/api/live` test (the region set-up at `60-safeguards.spec.ts:1123-1129` can be reused) and a draft-event waiver-reminder test (CR-046).
 
 ## Resolved since last run
-- **CR-042 — Stop changes to a draft or past event from refreshing every driver's app** — resolved: `/api/live` now builds `v` from `defaultEvent(...)` plus the administrator's chosen event only (`api/live/route.ts:29-38`). UAT checks it.
-- **CR-040 — Check the student when an administrator logs a session or writes an instructor note** — resolved: `assertCanInstruct` requires a registration at the event that is not cancelled, for administrators too (`instructor/actions.ts:25-38`).
-- **CR-041 — Add an error listener to the Postgres pool** — resolved: `pool.on("error", …)` was added (`db/index.ts:71`).
-- **CR-036 — Don't tell solo ride-along drivers "Do not go on track without one"** — resolved: `endPairings` sends the urgent alert only for `required` and `instructed`, and a plain one to the others (`pairings.ts:68-93`).
-- **CR-037 — Make the shop's sign-off conditional on the link still being current** — resolved:
-  - The shop's update has `status`, token hash and `mechanicSignedAt IS NULL` in its `where`, with `.returning()` (`tech/[token]/actions.ts:107-116`).
-  - `signAndSubmit` updates only if the status is unchanged (`me/tech/actions.ts:296-303`).
-- **CR-014 — Don't lose a reminder when sending fails after the claim** — resolved: the sends are wrapped in try/catch, and the claim row is deleted on failure (`reminders.ts:94-189`).
-- **CR-015 — Respect students' attendance days on the instructor's screens** — resolved: the lens carries each student's `days`, which `relevance`, `studentsIn`, `sessionOptions` and `nextSession` check (`lib/schedule.ts:24`, `server/instruction.ts:14`, `queries.ts:116`).
-- **CR-016 — Treat pending and waitlisted registrations the same way everywhere** — resolved: one `onRoster()` / `isOnRoster()` (`server/roster.ts`) is used by reminders, audiences, the roster and the viewer.
-- **CR-017 — Send day-specific schedule alerts only to people attending that day** — resolved: `audienceUserIds` takes `dayIndex`. Cancel, restore, save, delete and delay all pass the day.
-- **CR-019 — Refuse a solo sign-off for a group that has no solo half** — resolved: `promoteDirect` checks `canSignOffSolo` (`admin/promotions/actions.ts:222-228`).
-- **CR-020 — Validate schedule item `kind` and `audience`** — resolved: both are checked against `KINDS` and `AUDIENCES` (`admin/schedule/actions.ts:77-78,152-153`).
-- **CR-027 — Keep demo data from reaching real email and SMS providers** — resolved: `demoHold()` keeps email and SMS simulated under `DEMO_MODE=1` unless `DEMO_SENDS=1` (`notify.ts:27-43`).
-- **CR-028 — Handle schedule items on days dropped when an event is shortened** — resolved: `saveEvent` refuses new dates that would leave out days that have items (`admin/events/actions.ts:65-78`).
-- **CR-029 — Only un-send a report that was sent** — resolved: `unmarkIncidentSent` returns early unless the status is `sent`, and the update is conditional on it.
-- **CR-033 — Apply "takes effect now" promotions to the right event** — resolved:
-  - `applyNowRefusal` blocks "apply now" while another event is in focus or the event is completed.
-  - A driver with no registration is told the change takes effect from their next event.
-- **CR-034 — Alert people when a published session is deleted** — resolved: `deleteItem` sends the "Cancelled" announcement for a published session that was not cancelled and has not ended yet (`admin/schedule/actions.ts:325-339`).
-- **CR-039 — Leave cancelled registrations out of the checked-in count on Now** — resolved: the query adds `ne(status, "cancelled")` (`home/page.tsx:125-131`).
+- **CR-045 — Refuse announcements to the roster of a draft or finished event** — resolved: `sendAnnouncement` refuses when `announcementsOff(v.event)` is non-null. It also refuses when the posted `eventId` is not the event in focus, and when another event is in focus and the "otherEvent" box is not ticked. The composer names the target event and is replaced by a Notice for a draft or finished event (`announcements/actions.ts:32-41`, `page.tsx:221-246`).
+- **CR-043 — Pick the same region in `/api/live` as everywhere else** — resolved: `getViewer` and `/api/live` now both call `primaryMembership`, which orders by `createdAt, orgId`, and `eventInFocus` (`auth.ts:237-268`, `api/live/route.ts:19-28`).
+- **CR-044 — Bring the environment-variable documentation in line with the code** — resolved: the README row for `BLOB_ACCESS` now matches `blobAccess()`. `.env.example` now documents `DEMO_SENDS` and `PGLITE_DIR`.
 
 ## Coverage notes
-- **Checks:** `checks/typecheck.txt` and `checks/lint.txt` each contain only `exit code 0`: 0 type errors and 0 lint findings. `checks/tests.txt` says there is no unit-test suite; another process runs the UAT harness.
-- **Guard refusals:**
-  - A `find … | xargs ls` whose path list named the package manifest was refused, and so was `find -exec`.
-  - A `cat` that named `src/db/index.ts` and the configuration files was refused.
-  - I used a plain `find` and the Read tool instead. I did not try to get around any refusal.
-- **No diff available:** the snapshot has no git history. I used modification times newer than the last run (10:45) to find what changed: 37 files under `src`, `scripts` and `uat`, plus the README, `.env.example`, `next.config.ts` and the package manifest.
-- **Read in full this run:**
-  - `src/server/{auth,reminders,notify,admin,queries,pairings,instruction,clearance,roster,storage,util,members,rate-limit,cron}.ts`
-  - `src/lib/{schedule,instruction,clearance,time}.ts`
-  - `src/db/index.ts`, `src/instrumentation.ts`, `src/proxy.ts`
-  - Every API route (live, cron, push, files)
-  - Server Actions: schedule, roster, promotions, instructor, events, admin tech, settings, announcements, shop (`/tech/[token]`), and driver tech (car, invite, cancel, upload, sign). Incidents: un-send and delete only.
-  - `.env.example`, `vercel.json`, `.gitignore`, `.vercelignore`, `next.config.ts`, the package manifest
+- **Checks:** `checks/typecheck.txt` and `checks/lint.txt` each contain only `exit code 0`: 0 type errors and 0 lint findings. `checks/tests.txt` says there is no unit-test suite, and that another process runs the UAT harness.
+- **No diff available:** the snapshot has no git history. Modification times are preserved, so I used them to find what changed since the last run (14:32). The changed files are:
+  - The three announcements files (actions, composer, page).
+  - `admin/schedule/actions.ts`, `api/live/route.ts`, `server/admin.ts`, `server/auth.ts`.
+  - `README.md` and `.env.example`.
+  - `uat/tests/sandbox/40-admin-event.spec.ts` and `60-safeguards.spec.ts`.
+- **Read in full this run:** every changed source file listed above, and `src/server/util.ts`. Also the admin incidents actions, the admin waivers actions, and the `CheckRow` component.
 - **Partly read:**
-  - The home page (data and counts), the instructor page and student page (authorization, sessions, private notes), the announcements page (header), the app layout (event banner).
-  - UAT specs, by targeted search only.
-- **Not read this run:**
-  - `src/db/schema.ts`, `drizzle/*` and `src/db/seed.ts`. Their modification times (Nov 19 or earlier) predate the earlier runs that matched migrations 0001–0004 to the schema. I only grepped the schema for unique indexes.
-  - Settings page, schedule forms and admin dashboard UI.
-  - Incident form and print views.
-  - Most presentational components, the track guide and the login screens.
-  - Review and UAT tooling (`scripts/review*`, `scripts/uat.sh`, `uat/dev-sandbox.sh`, `uat/tests/guard.ts`, `fixtures.ts`).
-- **Independence:** I did not open or look for any other reviewer's report. Nothing was executed. The new findings come from reading the code, not from reproducing them.
+  - The waivers page (the remind controls) and the instructor pairing notices.
+  - The UAT specs, by targeted search: soft-assertion counts and the draft and two-region tests.
+- **Not re-read this run:** files unchanged since the earlier runs, which read them (listed in earlier reports). That covers:
+  - `src/lib/*`, the rest of `src/server/*`, the cron, push and files routes, and the other Server Actions.
+  - `src/db/schema.ts`, `drizzle/*` and `src/db/seed.ts`, which were last changed on Nov 19 or earlier.
+  - The incident form and print views, the settings page, the track guide and most presentational components.
+  - The review and UAT tooling.
+
+  Not re-reading the whole scope was a judgement call for an incremental run, not a refusal by the guard.
+- **Guard:** nothing was refused this run.
+- **Independence:** I did not open or look for any other reviewer's report. Nothing was executed. CR-046 comes from reading the code, not from reproducing it.
