@@ -4,9 +4,9 @@
 change a finding's status to `Accepted`; the next run overwrites everything else. Coding agents: fix
 items top-down by severity and cite the `SEC-NNN` ID.*
 
-- **Run:** 2026-12-20 13:13
-- **Code version:** `35c02f29`
-- **Previous run:** 2026-12-20 12:09
+- **Run:** 2026-12-21 14:31
+- **Code version:** `1227ac62`
+- **Previous run:** 2026-12-20 13:13
 
 ## Summary
 
@@ -14,17 +14,21 @@ items top-down by severity and cite the `SEC-NNN` ID.*
 |----------|------|--------------|-------------------|
 | Critical | 0 | 0 | 0 |
 | High | 0 | 0 | 0 |
-| Medium | 0 | 0 | 1 |
-| Low | 7 | 0 | 0 |
+| Medium | 0 | 0 | 0 |
+| Low | 0 | 0 | 7 |
 | Informational | 1 | 0 | 0 |
 
-The last Medium finding, SEC-015, is fixed. Administrators can no longer enrol another region's member by typing their email address, the roster import no longer writes to another region's member, and deleting a session log is now limited to the administrator's own region. What remains is hardening that should be done before real members' data goes in. The most important items are:
+All seven Low findings from the last run are fixed in this version:
 
-- **SEC-005:** use a private Blob store, and refuse uploads without one.
-- **SEC-006:** add security headers.
-- **SEC-007:** stop sending raw error messages to the browser.
+- Uploads now go to a private store unless the server is in demo mode.
+- Security headers are set.
+- Error messages no longer reach the browser.
+- The cron secret is checked for strength and compared in constant time.
+- The database connection fails closed.
+- `npm audit` is clean.
+- One stranger can no longer lock a member out of sign-in.
 
-Nothing is exploitable on the live site beyond what demo mode already allows on purpose.
+The only open item is the pre-launch checklist for turning demo mode off (SEC-012). Nothing is exploitable on the live site beyond what demo mode already allows on purpose.
 
 ## Critical
 
@@ -40,196 +44,98 @@ None.
 
 ## Low
 
-### SEC-005 — Default uploads to a private Blob store and fail closed
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `src/server/storage.ts:36`, `src/server/storage.ts:77`, `src/server/storage.ts:96`
-- **Problem:** Insecure default for storing sensitive files (photos and PDFs of signed tech forms).
-  - The app only ever serves files through `/api/files/…`, which checks that the caller is the owner or one of the owner's region's administrators.
-  - File types are checked by their first bytes, and a replaced file is deleted.
-  - But `blobAccess()` returns `"public"` unless `BLOB_ACCESS=private` is set, and the live store was created public (README). So every upload also exists at `https://<store>.public.blob.vercel-storage.com/tech/<userId>/<uuid>.<ext>`, which anyone can open without signing in.
-  - The random UUID makes that address hard to guess, and it is no longer sent to browsers. Forms uploaded before migration 0004 did have their public addresses sent to browsers, and those addresses still work.
-- **Evidence:** `const blobAccess = (): "private" | "public" => (process.env.BLOB_ACCESS === "private" ? "private" : "public");`, then `put(pathname, data, { access: blobAccess(), … })`.
-- **Fix:**
-  - In `src/server/storage.ts`, default to `"private"`.
-  - When `NODE_ENV=production`, make `saveUpload` throw a configuration error unless `BLOB_ACCESS=private`.
-  - Before real paperwork is uploaded, create a private store, set `BLOB_ACCESS=private`, and delete the old public store. Deleting it also kills any addresses that leaked earlier.
-- **Verify:**
-  - With `NODE_ENV=production` and `BLOB_ACCESS` unset, `saveUpload` throws.
-  - With it set to `private`, the stored object cannot be fetched without the token.
-
-### SEC-006 — Add security headers (frame-ancestors/CSP, nosniff, HSTS, Referrer-Policy)
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `next.config.ts:3-27` (no `headers()`); `src/proxy.ts` sets none
-- **Problem:** Missing hardening headers.
-  - Nothing stops another site from framing the app. One-tap administrator buttons (issue a sticker, approve a tech form, cancel a session) could therefore be clickjacked.
-  - There is no Content-Security-Policy as a second line of defence.
-  - `X-Content-Type-Options` is set only on `/api/files`, and there is no HSTS.
-  - The shop's credential sits in the `/tech/<token>` path. Without a strict `Referrer-Policy`, it can leak to any page the shop goes to from there.
-- **Evidence:** `nextConfig` has no `headers` key. Only `src/app/api/files/[...path]/route.ts:36` sets `nosniff`.
-- **Fix:** Add `async headers()` for `/:path*` in `next.config.ts` with:
-  - `Content-Security-Policy: frame-ancestors 'none'; default-src 'self'; img-src 'self' data: blob:; …` (nonce-based scripts if feasible)
-  - `X-Frame-Options: DENY`
-  - `X-Content-Type-Options: nosniff`
-  - `Referrer-Policy: no-referrer` (at least on `/tech/*`), otherwise `strict-origin-when-cross-origin`
-  - `Strict-Transport-Security: max-age=63072000; includeSubDomains`
-  - `Permissions-Policy: camera=(), geolocation=()`
-- **Verify:** Against a local production build, `curl -I` on `/home`, `/login` and `/tech/x` shows these headers.
-
-### SEC-007 — Stop returning raw error messages from Server Actions
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `src/server/util.ts:31-36`, `src/app/(app)/admin/roster/actions.ts:786-792`, `src/app/tech/[token]/actions.ts:121-124`
-- **Problem:** Verbose errors.
-  - `asFailure` sends `err.message` to the browser for every thrown error. That includes the shop form, which needs no sign-in. The roster import adds `err.message` to its message too.
-  - Drizzle's "Failed query" messages contain the SQL and its bound parameters, which can include members' details.
-  - The same errors go to `console.error`, so the parameters also end up in the Vercel logs.
-- **Evidence:** `return fail(err instanceof Error && err.message ? err.message : "Something went wrong. Try again.");` and `` error: `The import failed and nothing was changed.${err instanceof Error && err.message ? ` ${err.message}` : ""}` ``.
-- **Fix:**
-  - Add a `UserFacingError` class. `asFailure` passes on only its messages and returns a generic message for everything else. Convert the intentional `throw new Error("…")` messages (for example in `requireMember`, `driverContext` and `adminInspection`) to this class.
-  - Log an error id and the database error code, not the parameters.
-- **Verify:** Force a database error in an action (for example a foreign-key violation). The response contains no `Failed query`, no SQL and no parameter values.
-
-### SEC-008 — Make the example settings safe to copy, and compare the cron secret in constant time
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `.env.example:5`, `.env.example:14`, `src/app/api/cron/reminders/route.ts:25-27`
-- **Problem:** Insecure defaults.
-  - `.env.example` ships `DEMO_MODE=1` and `CRON_SECRET=change-me`. Copied to a host unchanged, they give one-tap administrator sign-in and a guessable cron secret.
-  - With that secret, anyone can trigger the reminder job and read its event, reminder and recipient counts.
-  - The route compares the secret with `!==`. It does correctly refuse when `CRON_SECRET` is unset.
-- **Evidence:** `if (!secret || request.headers.get("authorization") !== \`Bearer ${secret}\`)`.
-- **Fix:**
-  - Ship `DEMO_MODE=` and `CRON_SECRET=` empty, with a comment saying to generate the secret with `openssl rand -hex 32`.
-  - In the route, refuse secrets shorter than 32 characters or equal to `change-me`.
-  - Compare SHA-256 digests with `timingSafeEqual`.
-- **Verify:** With `CRON_SECRET=change-me`, the route returns 401 or 500 and logs a configuration error.
-
-### SEC-009 — Fail closed when the database is not configured or TLS is not required
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `src/db/index.ts:41`, `src/db/index.ts:46-68`, `scripts/db-migrate.ts:13`
-- **Problem:** Configuration fails open.
-  - With no `DATABASE_URL`, even in production, the app quietly creates a local PGlite database and seeds the demo region, demo administrators included.
-  - `pinSslMode` only rewrites an existing `sslmode=prefer|require|verify-ca`. A URL with no `sslmode`, or with `sslmode=disable`, connects without verified TLS.
-- **Evidence:**
-  - `if (process.env.DATABASE_URL) {…}` falls through to `new PGlite(dir)` and `seed(db)`.
-  - The regex `/([?&]sslmode=)(prefer|require|verify-ca)\b/` does nothing when `sslmode` is absent.
-- **Fix:**
-  - In `connect()`, throw when `NODE_ENV=production` and `DATABASE_URL` is missing.
-  - In `pinSslMode`, add `sslmode=verify-full` when no `sslmode` is present, and refuse `disable`, `allow` and `prefer` outside development.
-- **Verify:**
-  - `next start` with no `DATABASE_URL` stops with a clear error.
-  - `pinSslMode("postgres://h/db")` returns a URL containing `sslmode=verify-full`.
-
-### SEC-010 — Resolve the `npm audit` findings and pin runtime dependencies
-- **Status:** Open (first seen 2026-11-16)
-- **Live risk:** real-data-only
-- **Where:** `package.json:16-29`, `package-lock.json` (`node_modules/cross-spawn`, `node_modules/@vercel/cli-config/node_modules/zod`)
-- **Problem:** Vulnerable and unpinned dependencies. All five come in through `@vercel/blob@2.9.0`:
-  - `@vercel/oidc` → `@vercel/cli-config` → nested `zod` <4.6.6 (GHSA-mrhx-c7xc-m3w5, memory exhaustion, high).
-  - `cross-spawn` 7.0.x (GHSA-ghv9-86vm-4v8m critical, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f high). These are command and argument injection on **Windows only**, so they matter little on Vercel's Linux runtime.
-  - Runtime dependencies other than `next`, `react` and `react-dom` still use caret ranges.
-- **Evidence:** `checks/npm-audit.json` metadata: `"critical": 1, "high": 4, "total": 5`. The suggested fix is `@vercel/blob@3.0.0`, flagged as a major-version change.
-- **Fix:**
-  - Upgrade `@vercel/blob` to 3.x, and check that `put`/`get`/`del` with `access` still behave as `src/server/storage.ts` expects. Alternatively, add `overrides` for `zod >=4.6.6` and `cross-spawn >=7.1.1`.
-  - Pin exact versions for runtime dependencies.
-- **Verify:** `npm audit --omit=dev` reports 0 critical and 0 high.
-
-### SEC-014 — Stop strangers from locking members out of sign-in
-- **Status:** Open (first seen 2026-11-19)
-- **Live risk:** real-data-only
-- **Where:** `src/server/auth.ts:85-103`, `src/server/auth.ts:149-154`
-- **Problem:** Targeted denial of service against sign-in.
-  - The per-email limits (5 codes per 15 minutes, 10 guesses an hour) count every request for that address, whoever sends it.
-  - Only the newest unused code is checked, so each code an attacker requests makes the code already in the member's inbox useless.
-- **Evidence:**
-  - Five `signInStep` posts with a member's email make the member's own requests fail with "Too many sign-in codes have been requested" for the rest of the window.
-  - Ten wrong guesses block their correct code for the hour.
-  - The per-network-address limits (100 codes and 300 guesses per 15 minutes) let one machine do this to about 20 members per window. Existing sessions are not affected.
-- **Fix:**
-  - Count guesses per (email, network address), and keep a higher per-email ceiling that alerts administrators when it is reached.
-  - Accept any of the last few unexpired, unused codes.
-  - Do not count a code request against the email when the network-address limit has already refused it.
-- **Verify:**
-  - After 10 wrong guesses from address A, a correct code entered from address B still signs in.
-  - A code requested by someone else does not invalidate the member's earlier code.
+None.
 
 ## Informational
 
 ### SEC-012 — Demo mode: what must be true before turning it off
 - **Status:** Open (first seen 2026-11-16)
 - **Live risk:** live-now
-- **Where:** `src/server/auth.ts:21`, `src/app/login/actions.ts:39-46`, `src/server/auth.ts:139`, `src/server/auth.ts:218`, `src/app/(app)/actions.ts:10-26`, `src/app/(app)/me/tech/actions.ts:136`, `src/server/auth.ts:52-66`
+- **Where:** `src/server/auth.ts:23`, `src/app/login/actions.ts:39-46`, `src/server/auth.ts:167`, `src/server/auth.ts:271`, `src/app/(app)/me/tech/actions.ts:136`, `src/server/auth.ts:54-68`, `src/server/storage.ts:43-49`
 - **Problem:** Demo mode is a deliberate choice. While it is on:
-  - `demoSignIn` accepts **any** email address that exists in `users`, not only the listed sample accounts.
+  - `demoSignIn` accepts **any** email address in `users`, not only the listed `DEMO_PERSONAS`.
   - Sign-in codes appear on screen for any member's address.
   - Each caller can shift their own clock with `td_clock`, which also changes which event their Server Actions act on.
   - The shop's link is shown to the driver, and the form is then marked `shopLinkWithDriver`.
+  - A public Blob store is accepted.
 
-  With `DEMO_MODE` unset, the code correctly turns off sample sign-in, on-screen codes, the clock shift and the shop-link hand-off.
+  With `DEMO_MODE` unset, the code correctly turns off sample sign-in, on-screen codes, the clock shift and the shop-link hand-off. It also refuses a public store unless `BLOB_ACCESS=private` is set. `.env.example` now ships `DEMO_MODE=` empty.
 
   What survives turning it off:
-  1. Every session created by a demo sign-in, including the demo administrators', stays valid for up to 30 days if the same database is kept. `getSessionUser` checks only `expiresAt`.
-  2. The seeded demo people, including two administrators, stay members.
-  3. `.env.example` still sets `DEMO_MODE=1` (SEC-008).
-  4. Uploads go to the public Blob store unless `BLOB_ACCESS=private` is set (SEC-005).
-- **Evidence:** The README says the live database "is loaded with the demo data".
-- **Fix:** Before real data:
-  - Start from a fresh database, or delete every demo user and run `DELETE FROM sessions; DELETE FROM message_log;`.
+  1. Every session created by a demo sign-in, including the two demo administrators', stays valid for up to 30 days if the same database is kept. `getSessionUser` checks only `expiresAt`.
+  2. The seeded demo people stay members, including the two administrators.
+  3. Files already in the public Blob store `cerpca-track-day-uploads` stay readable by their direct address until that store is deleted. The app stops using the store, but does not delete it.
+  4. Tech forms filled in during the demo keep `shopLinkWithDriver` and the demo shop records.
+  5. Without `APP_URL`, links in shop emails take their host from the request's `X-Forwarded-Host` (`src/server/tech.ts:180-187`).
+- **Evidence:** The README says the live database "is loaded with the demo data" and the live store "was created as a public store". `blobAccess()` returns `"public"` only when `DEMO_MODE=1`.
+- **Fix:** Before real data goes in:
+  - Start from a fresh database, or delete every demo user and run `DELETE FROM sessions; DELETE FROM otp_codes; DELETE FROM message_log;`.
   - Connect email, and check that `issueSignInCode` returns no `devCode`.
   - Set `APP_URL`.
-  - Switch to a private Blob store with `BLOB_ACCESS=private` (SEC-005).
-  - Unset `DEMO_MODE` in both Production and Preview, then redeploy.
+  - Set `CRON_SECRET` to at least 32 random characters. A weaker value now stops the reminder job; it does not fail open.
+  - Create a private Blob store, set `BLOB_ACCESS=private`, and **delete** the old public store.
+  - Unset `DEMO_MODE` and `DEMO_SENDS` in both Production and Preview, then redeploy.
   - Consider limiting `demoSignIn` to the `DEMO_PERSONAS` addresses, so that even demo mode can never open a real account.
 
 ## Accepted risks
 None.
 
 ## Resolved since last run
-- **SEC-015 — Stop administrators from enrolling, and reading, another region's members by email address** — resolved:
-  - `savePerson` now refuses an address that belongs to another region (`belongsElsewhere`, `src/app/(app)/admin/roster/actions.ts:61-68`, `:164-168`).
-  - `importRoster` skips such people without writing to their profile, and fills gaps only for people who are already this region's members (`:639-658`). The preview lists them first (`otherRegionNames`).
-  - `deleteSessionLog` joins `events` and requires the administrator's region (`src/app/(app)/instructor/actions.ts:228-233`).
+- **SEC-005 — Default uploads to a private Blob store and fail closed** — resolved: `blobAccess()` (`src/server/storage.ts:43-49`) now defaults to `private`, and throws for a public store unless `DEMO_MODE=1`. Deleting the old public store is still on SEC-012's checklist.
+- **SEC-006 — Add security headers** — resolved:
+  - `next.config.ts:24-39` now sends `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, HSTS, `Permissions-Policy`, and `Referrer-Policy: no-referrer` on `/tech/*`.
+  - The CSP deliberately has no `script-src`, because inline scripts would need a nonce. No XSS sink was found (no `dangerouslySetInnerHTML`, and data-URL signatures are only rendered in `<img>`), so this is accepted hardening rather than a finding.
+- **SEC-007 — Stop returning raw error messages from Server Actions** — resolved:
+  - `asFailure` and `messageFor` (`src/server/util.ts:36-68`) pass on only `UserFacingError` messages. Anything else becomes a generic message with a reference.
+  - `logFault` logs only the first line of the error, which excludes Drizzle's parameter line. The roster import (`src/app/(app)/admin/roster/actions.ts:824`) and the shop form use it.
+  - One leftover: `src/server/notify.ts:50` still `console.error`s a whole failed delivery-log insert.
+- **SEC-008 — Make the example settings safe to copy, and compare the cron secret in constant time** — resolved:
+  - `.env.example` ships `DEMO_MODE=` and `CRON_SECRET=` empty.
+  - `cronSecretState` (`src/server/cron.ts`) refuses secrets that are missing, shorter than 32 characters or a placeholder.
+  - The route compares SHA-256 digests with `timingSafeEqual` (`src/app/api/cron/reminders/route.ts:31-40`).
+- **SEC-009 — Fail closed when the database is not configured or TLS is not required** — resolved:
+  - `connect()` throws in production without `DATABASE_URL` unless `PGLITE_DIR` is set explicitly (`src/db/index.ts:79-80`).
+  - `pinSslMode` adds `sslmode=verify-full` when no mode is given, and refuses `disable` or `allow` outside development (`src/db/index.ts:41-60`).
+- **SEC-010 — Resolve the `npm audit` findings and pin runtime dependencies** — resolved: `overrides` pin `cross-spawn` 7.1.2 and `zod` under `@vercel/cli-config`. Every runtime dependency is now an exact version, and `npm audit --omit=dev` reports 0 vulnerabilities.
+- **SEC-014 — Stop strangers from locking members out of sign-in** — resolved:
+  - Limits are now per (email, network address), with a ceiling three times higher across all addresses (`src/server/auth.ts:94-110`). Administrators are alerted when the guess ceiling is reached.
+  - The per-address limit is checked first, so a refused machine adds nothing to anyone's count.
+  - Any of the three newest unused codes is accepted (`:180-193`).
+  - The remaining limit is listed in Coverage notes.
 
 ## Coverage notes
-- **`npm audit`** (`checks/npm-audit.json` present, `checks/npm-audit.err` empty): 5 vulnerabilities, 1 critical and 4 high (0 moderate, 0 low, 0 info), all under `@vercel/blob` (SEC-010). 92 production dependencies. Unchanged from the last run.
-- **Read in full this run:**
-  - Trust boundaries: `src/proxy.ts`, `src/server/auth.ts`, `src/server/rate-limit.ts`, and `src/app/login/{actions.ts,page.tsx,login-form.tsx}`.
-  - Every route handler: `/api/cron/reminders`, `/api/files/[...path]`, `/api/live`, `/api/push/subscribe`, `/admin/roster/export` and `manifest.ts`.
+- **`npm audit`:** `checks/npm-audit.json` is present and `checks/npm-audit.err` is empty. It reports 0 vulnerabilities (0 critical, 0 high, 0 moderate, 0 low, 0 info) across 91 production dependencies (577 in total).
+- **Read in full:**
+  - Trust boundaries: `src/proxy.ts`, `src/server/auth.ts`, `src/server/rate-limit.ts`, `src/app/login/{actions.ts,page.tsx}`.
+  - Every route handler: `/api/cron/reminders`, `/api/files/[...path]`, `/api/live`, `/api/push/subscribe`, `/admin/roster/export`, `manifest.ts`.
   - The whole shop flow under `src/app/tech/[token]/`.
   - Every `actions.ts` under `src/app`: root, alerts, home, me, me/tech, me/waivers, instructor, and admin announcements, events, incidents, instructors, promotions, roster, schedule, settings, tech and waivers.
-  - Server helpers: `src/server/{admin,members,notify,storage,tech,util,queries,profile,instruction,waivers,incidents,reminders}.ts`, plus `src/db/index.ts`, `src/instrumentation.ts` and `src/lib/uploads.ts`.
-  - Pages, for their data loading: the instructor list and student pages, and the administrator driver, tech-detail and waiver-person pages.
-  - Configuration: `next.config.ts`, `vercel.json`, `.env.example`, `.gitignore`, `.vercelignore`, `drizzle.config.ts`, `package.json` and `public/sw.js`.
-  - Tooling: `scripts/review-guard.py` (byte-identical to `.claude/hooks/review-guard.py`), `review-run.sh`, `review-save.py`, `uat.sh`, `agent-ledger.ts`, `db-migrate.ts`, `uat/playwright.config.ts`, `uat/tests/{guard,local}.ts` and `.claude/settings.json`.
+  - Server helpers: `src/server/{util,storage,members,notify,tech,admin,profile,instruction,queries,cron}.ts`, the start of `incidents.ts` and `reminders.ts`, `src/db/index.ts`, `src/instrumentation.ts`.
+  - Configuration: `next.config.ts`, `vercel.json`, `.env.example`, `.gitignore`, `.vercelignore`, `drizzle.config.ts`, `package.json`, `public/sw.js`, migrations 0002 and 0004.
+  - Tooling: `scripts/review-guard.py` (byte-identical to `.claude/hooks/review-guard.py`), `review-run.sh`, `review-save.py`, `uat.sh`, `agent-ledger.ts`, `db-{migrate,seed,reset}.ts`, `uat/playwright.config.ts`, `uat/tests/{guard,local}.ts`, `uat/db-fingerprint.sh`, `uat/dev-sandbox.sh`, `.claude/settings.json`.
+- **Read for data access only:**
+  - `instructor/[studentId]/page.tsx`: private notes are shown only to their author or an administrator, and the student must be on this event's roster.
+  - The administrator driver-file, tech-detail, incident and waiver-person pages: each is scoped to the administrator's region.
+  - `profile.ts`: drivers never receive `privateNotes`, and see only approved promotions.
 - **Checked by search, not read line by line:**
-  - All 19 administrator pages call `requireAdmin`.
-  - There is no `dangerouslySetInnerHTML` and no `sql.raw`, and `sql` templates are only constant increments.
-  - `driverNotes` and `privateNotes` are read only on administrator pages, or filtered to the note's author on the instructor pages. `getProfile` never selects `privateNotes`.
-  - Signatures and sketches are shown only through `<img src>`.
-  - `scripts/review/*.ts` only parse reports and make no network calls. Nothing in `src` serves `/admin/app-tests` or the reports.
-  - Seed addresses are `@example.com`, `.example` shop domains, or public PCA role mailboxes. No credential or real person's details were found.
-- **Not read:** the large UAT spec files, the Drizzle snapshot JSON files, `scripts/review-guard-test.py`, `uat/dev-sandbox.sh`, `uat/db-fingerprint.sh`, `src/server/{clearance,pairings,pairing-board,roster-import}.ts`, presentational components with no data access, and most of `src/db/seed.ts`. The last run covered these and the files that use them were re-read. `.claude/agents/security-reviewer.md` (this agent's own instructions) was also not read.
+  - All 19 administrator pages call `requireAdmin`, and every page and route calls an auth helper.
+  - There is no `dangerouslySetInnerHTML` and no `sql.raw`. `sql` templates are constant increments only.
+  - User-controlled `href`s are limited to the administrator-set `registrationUrl`. React 19 blocks `javascript:` URLs there; an `https:` check is still worth adding.
+  - The seed uses only `example.com` addresses and public PCA role addresses. No credentials or real people's details were found anywhere.
+- **Not reviewed line by line this run:** `src/server/{roster-import,pairings,pairing-board,waivers,clearance,roster}.ts`, `src/lib/**`, presentational components, most of `src/db/seed.ts` and `schema.ts`, the UAT sandbox specs, `scripts/review/*.ts` beyond their headers, `scripts/review-guard-test.py`, and `.claude/agents/security-reviewer.md`. Earlier runs covered these, and the files that call them were re-read.
 - **Checked and found sound:**
-  - **Sessions:** tokens are 256-bit random, stored as SHA-256 hashes, and sent in an HttpOnly, SameSite=Lax cookie that is Secure in production. Signing out deletes the row.
-  - **Sign-in codes:** made with `randomInt`, hashed with the email, compared with `timingSafeEqual`, and used up in one statement. The sign-in form says the same thing whether or not the address is a member.
-  - **Cookies and parameters:** the `next` parameter is never used, so there is no open redirect. `td_event` is honoured only for administrators and only for their own region's events. `td_clock` is ignored outside demo mode.
-  - **Shop token:** 192-bit and hashed, lasts 21 days, can sign only once, and afterwards only shows a receipt.
-  - **Files:** `/api/files` refuses `..` and odd characters in the path, and allows only the owner or an administrator of the owner's region.
-  - **Proxy:** file-extension paths that skip the proxy are each checked again where they are served.
-  - **Cross-site posts:** Server Actions get Next's same-origin check.
-  - **Service worker:** it only shows notifications and opens a relative `href` that the server built.
-  - **CSV export:** neutralises cells starting with `= + - @`, and its file name comes from a slug.
-- **Not reported:**
-  - `registrationUrl` (`src/app/(app)/home/page.tsx:203`) is an administrator-entered `href` with no scheme check. React 19 blocks `javascript:` URLs and only administrators can set it. Worth an `https:` check when convenient.
-  - Refusals from `savePerson` and the import preview tell an administrator that an address belongs to another region, which is a small membership oracle limited to administrators.
-  - `submitShopInspection`'s final `UPDATE` is not conditioned on `status = 'with_shop'`, so two simultaneous submits could both write. There is no security impact.
-  - `clientIp` trusts the first `X-Forwarded-For` value, which is correct on Vercel.
-  - Without `APP_URL`, `publicOrigin` takes the address from `X-Forwarded-Host`.
-- **Review tooling:**
-  - The writing UAT suite refuses non-local addresses by parsing the URL (`isLocalUrl`). The live pass runs only signed-out GET checks behind three write guards.
-  - `docs/agent-reports/` and `uat/` are excluded from Vercel uploads.
-  - The guard's exception for reading this agent's own tool-result files under `~/.claude/projects` is unreachable in practice, because the macOS sandbox profile denies that folder. That is harmless.
-- **Limits:** I ran nothing and sent no requests; every finding comes from reading the code. The guard refused none of my commands this run. It is a deny-list, and real confinement relies on the macOS sandbox, as its own docstring says.
+  - **Sessions:** 256-bit tokens, stored as SHA-256 hashes, in an HttpOnly, SameSite=Lax cookie that is Secure in production. Signing out deletes the row.
+  - **Sign-in codes:** made with `randomInt`, hashed with the email, compared with `timingSafeEqual`, and used up in one conditional `UPDATE`. The form gives the same answer for non-members.
+  - **Cookies and parameters:** the `next` parameter is never used. `td_event` is honoured only for administrators and only for their own region's events. `td_clock` is ignored outside demo mode.
+  - **Shop token:** 192-bit and hashed, lasts 21 days, and is claimed by a conditional `UPDATE`. Afterwards it only shows a receipt.
+  - **Files:** `/api/files` refuses `..` and odd path segments, and lets in only the owner or an administrator of the owner's region. Files are served with `nosniff` and `no-store`.
+  - **Proxy:** paths skipped by file extension are each checked again where they are served.
+  - **Cross-site requests:** Server Actions get Next's same-origin check. JSON route handlers rely on SameSite=Lax.
+  - **Service worker:** it only shows notifications and opens the `href` the server built.
+  - **CSV export:** neutralises cells starting with `= + - @`. Fields drivers can edit are trimmed, so a leading tab cannot get through.
+  - **Review tooling:** reports are not served by the app, and `docs/agent-reports/` and `uat/` are excluded from Vercel uploads. The writing UAT suite refuses non-local URLs and databases, and the live pass runs only signed-out `@public` GET checks.
+- **Remaining limit, not reported:** the per-email ceiling (15 code requests per 15 minutes and 30 guesses an hour, across all addresses) can still be reached by someone using three or more network addresses. Administrators are alerted for guesses but not for code requests. One address can also ask for three codes and push the member's emailed code out of the accepted set. This is the trade-off the README documents.
+- **Limits of this run:**
+  - I ran nothing and sent no requests. Every finding comes from reading the code.
+  - The guard refused four of my read-only commands. Two were false positives: `cat vercel.json` matched the `\bvercel\b` deploy rule, and a `python3 -I` one-liner that only read a file matched the `open` rule. The other two were a loop using `$(…)` and a summary command. I used the Read and Grep tools instead.
+  - The guard does not resolve symlinks for Bash commands. None are in the snapshot, and the OS sandbox profile is the real confinement, as the guard's own docstring says.
